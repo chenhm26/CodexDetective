@@ -1,4 +1,4 @@
-name: Verify Windows release
+name: Verify desktop release
 
 on:
   workflow_dispatch:
@@ -9,6 +9,10 @@ on:
         type: string
       checksums_sha256:
         description: SHA-256 of the local SHA256SUMS.txt
+        required: true
+        type: string
+      dmg_sha256:
+        description: SHA-256 of the locally verified Apple silicon DMG
         required: true
         type: string
 
@@ -26,28 +30,42 @@ jobs:
     env:
       TAG: ${{ inputs.tag }}
       CHECKSUMS_SHA256: ${{ inputs.checksums_sha256 }}
+      DMG_SHA256: ${{ inputs.dmg_sha256 }}
     steps:
-      - name: Fetch the three release files
+      - name: Fetch Windows and macOS release files
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           if ($env:TAG -cnotmatch '\Av[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}\z' -or
-              $env:CHECKSUMS_SHA256 -notmatch '\A[0-9a-f]{64}\z') { throw 'Invalid tag or digest' }
-          gh release download $env:TAG --repo $env:GITHUB_REPOSITORY --pattern SHA256SUMS.txt --pattern CodexDetective-Setup-x64.exe --pattern CodexDetective-Windows-x64.zip
+              $env:CHECKSUMS_SHA256 -notmatch '\A[0-9a-f]{64}\z' -or
+              $env:DMG_SHA256 -notmatch '\A[0-9a-f]{64}\z') { throw 'Invalid tag or digest' }
+          $base = "CodexDetective-$($env:TAG.Substring(1))-macOS-arm64"
+          gh release download $env:TAG --repo $env:GITHUB_REPOSITORY --pattern SHA256SUMS.txt --pattern CodexDetective-Setup-x64.exe --pattern CodexDetective-Windows-x64.zip --pattern "$base.dmg" --pattern "$base.dmg.sha256"
 
-      - name: Verify pinned checksums, install, repair and uninstall
+      - name: Verify all five release files
         run: |
           $ErrorActionPreference = 'Stop'
-          $installer = 'CodexDetective-Setup-x64.exe'
-          $zip = 'CodexDetective-Windows-x64.zip'
           if ((Get-FileHash -LiteralPath SHA256SUMS.txt).Hash -ne $env:CHECKSUMS_SHA256) {
             throw 'Checksum file differs from the local build'
           }
           $lines = Get-Content -LiteralPath SHA256SUMS.txt
-          foreach ($name in $installer, $zip) {
+          foreach ($name in 'CodexDetective-Setup-x64.exe', 'CodexDetective-Windows-x64.zip') {
             $digest = (Get-FileHash -LiteralPath $name).Hash
             if ("$digest  $name" -notin $lines) { throw "Checksum mismatch for $name" }
           }
+          $dmg = "CodexDetective-$($env:TAG.Substring(1))-macOS-arm64.dmg"
+          $digest = (Get-FileHash -LiteralPath $dmg).Hash
+          $sidecar = (Get-Content -LiteralPath "$dmg.sha256" -Raw).TrimEnd()
+          if ($digest -ne $env:DMG_SHA256 -or $sidecar -cne "$($digest.ToLowerInvariant())  $dmg") {
+            throw 'Mac disk image or its checksum differs from the verified build'
+          }
+          Write-Host "PASS: Windows installer, portable ZIP, Apple silicon DMG and both checksum files for $env:TAG"
+
+      - name: Install, repair and uninstall on Windows
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installer = 'CodexDetective-Setup-x64.exe'
+          $zip = 'CodexDetective-Windows-x64.zip'
           $dir = Join-Path $env:RUNNER_TEMP 'detective-install'
           $unpacked = Join-Path $env:RUNNER_TEMP 'detective-zip'
           Expand-Archive -LiteralPath $zip -DestinationPath $unpacked

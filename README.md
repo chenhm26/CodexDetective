@@ -16,9 +16,11 @@ Codex Detective is an unofficial desktop monitor for Codex sessions. It shows li
 | --- | --- | --- |
 | Windows x64 安装版 | [CodexDetective-Setup-x64.exe](https://github.com/chenhm26/CodexDetective/releases/latest/download/CodexDetective-Setup-x64.exe) | 运行安装向导，从开始菜单打开 |
 | Windows x64 免安装版 | [CodexDetective-Windows-x64.zip](https://github.com/chenhm26/CodexDetective/releases/latest/download/CodexDetective-Windows-x64.zip) | 全部解压，保留 `_internal` 文件夹，打开 `CodexDetective.exe` |
-| Apple 芯片 Mac | 发布页如有 `macOS-arm64.dmg` 文件，下载对应版本 | 将应用拖入「应用程序」，推出磁盘映像后打开 |
+| Mac（Apple 芯片） | [CodexDetective-0.2.24-macOS-arm64.dmg](https://github.com/chenhm26/CodexDetective/releases/download/v0.2.24/CodexDetective-0.2.24-macOS-arm64.dmg) | 将应用拖入「应用程序」，推出磁盘映像后打开 |
 
-Windows 需要 Windows 10 1809 或更高版本、.NET Framework 4.8 和 WebView2 运行时。Mac 需要 macOS 14.4 或更高版本。测试包尚未正式签名。可对照同一版本的 `SHA256SUMS.txt` 或 DMG 旁的 `.sha256` 文件检查下载内容。请勿将用过的免安装目录转发给别人，其中可能包含设备同步记录。
+Windows 需要 Windows 10 1809 或更高版本、.NET Framework 4.8 和 WebView2 运行时。Windows 版未签名，可对照同一版本的 `SHA256SUMS.txt` 检查下载内容。请勿将用过的免安装目录转发给别人，其中可能包含设备同步记录。
+
+Mac 需要 Apple 芯片和 macOS 14.4 或更高版本。DMG 内的应用采用本地临时签名，未使用 Developer ID 签名，也未通过 Apple 公证。系统可能提示无法验证开发者。可对照磁盘映像旁的 `.dmg.sha256` 文件检查下载内容。
 
 ## 第一次使用
 
