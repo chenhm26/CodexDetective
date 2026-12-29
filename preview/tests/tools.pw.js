@@ -2,6 +2,7 @@
 async page => {
   await page.addInitScript(()=>{
     window.log=[]
+    let revision=0, snapshot
     window.chrome??={}
     const events=new EventTarget()
     window.phase=phase=>events.dispatchEvent(new MessageEvent('message',{data:{phase}}))
@@ -13,10 +14,22 @@ async page => {
       const rows=Array.from({length:41},(_,i)=>({...row,response:'r'+(i+1)}))
       rows[39]={...rows[39],reported:'other',status:'名称不同',difference:true}
       const results={'capture.start':'waiting','capture.cancel':'idle',pin:m.enabled,
-        import:1, export:m.differences?1:rows.length, probe:'模拟的独立检测结果',
-        records:{key:m.key,provider:'demo',rows}}
-      const respond=()=>events.dispatchEvent(new MessageEvent('message',{data:{id:m.id,result:results[m.action]}}))
+        import:1, export:m.differences?1:rows.length, probe:'模拟的独立检测结果'}
+      let error
+      if(m.action==='records'){
+        if(m.snapshot===null&&m.page===1) snapshot=(++revision).toString(16).padStart(32,'0')
+        else if(!snapshot||snapshot!==m.snapshot) error='明细版本不符'
+        if(window.failPage){error='翻页失败';window.failPage=false}
+        const filtered=m.differences?rows.filter(r=>r.difference):rows
+        results.records={key:m.key,provider:'demo',snapshot,page:m.page,pages:Math.ceil(filtered.length/25),
+          differences:m.differences,total:41,missing:0,noModel:0,different:1,filtered:filtered.length,
+          rows:filtered.slice((m.page-1)*25,m.page*25)}
+      }
+      if(m.action==='export'&&m.snapshot!==snapshot) error='导出版本不符'
+      if(m.action==='records.close'&&m.snapshot===snapshot) snapshot=null
+      const respond=()=>events.dispatchEvent(new MessageEvent('message',{data:{id:m.id,result:results[m.action],error}}))
       if(m.action==='probe') window.finishProbe=respond
+      else if(m.action==='records'&&window.holdPage) window.finishPage=respond
       else setTimeout(respond,20)
     }})
   })
@@ -109,6 +122,7 @@ async page => {
     await has('识别到 1 个')
     await click('查看原始明细')
     await has('r1')
+    await has('当前日志 41 条')
     await check()
     await page.setViewportSize({width:390,height:800})
     for(const text of ['轮次选择','上批速度','38.2 tok/s','请求','回包']){
@@ -118,11 +132,17 @@ async page => {
     const records=panel.locator('button.raw-row')
     if(await records.count()!==25) throw Error('原始明细首页应显示 25 条')
     await records.last().click()
+    await page.evaluate(()=>window.failPage=true)
+    await click('明细下一页')
+    await has('翻页失败')
+    await has('r25')
+    if(await records.count()!==25) throw Error('翻页失败后不应丢弃当前页')
     await click('明细下一页')
     await has('r26')
     if(await records.count()!==16) throw Error('原始明细末页应显示 16 条')
     if(await panel.locator('.raw-list').evaluate(el=>el.scrollTop)) throw Error('新页面未回到顶部')
     await click('明细上一页')
+    await has('r1')
     await click('导出 CSV')
     await has('已导出 41 条记录')
     await panel.getByRole('checkbox',{name:'只看名称差异'}).check()
@@ -131,11 +151,32 @@ async page => {
     await click('导出 CSV')
     await has('已导出 1 条')
     await click('刷新明细')
+    await panel.getByText('当前日志 41 条',{exact:false}).waitFor()
     await has('r40')
-    if(await actions()!=='capture.start,capture.cancel,capture.start,pin,probe,capture.cancel,import,records,export,export,records')
+    if(await actions()!=='capture.start,capture.cancel,capture.start,pin,probe,capture.cancel,import,records,records,records,records,export,records,export,records')
       throw Error('工具操作序列错误 '+await actions())
     if(await page.evaluate(()=>window.log.some(m=>m.path || ['capture.start','probe'].includes(m.action)&&!m.confirm)))
       throw Error('缺少确认或带入路径')
+    await page.keyboard.press('Escape')
+    await page.waitForFunction(()=>window.log.at(-1).action==='records.close'&&window.log.at(-1).snapshot?.endsWith('2'))
+    await click('会话工具')
+    await page.evaluate(()=>window.holdPage=true)
+    await click('原始明细与导出')
+    await page.waitForFunction(()=>!!window.finishPage)
+    await click('关闭')
+    await page.evaluate(()=>{window.holdPage=false;window.finishPage()})
+    await page.waitForFunction(()=>window.log.at(-1).action==='records.close'&&window.log.at(-1).snapshot?.endsWith('3'))
+    await click('会话工具')
+    await click('原始明细与导出')
+    await has('r1')
+    await page.evaluate(()=>{window.failPage=true;window.holdPage=true})
+    const filter=panel.getByRole('checkbox',{name:'只看名称差异'})
+    await filter.check()
+    await page.evaluate(()=>{window.holdPage=false;window.finishPage()})
+    await has('翻页失败')
+    if(await filter.isChecked()||await records.count()!==25) throw Error('筛选失败后应保留原列表和筛选条件')
+    await click('返回工具')
+    await page.waitForFunction(()=>window.log.at(-1).action==='records.close'&&window.log.at(-1).snapshot?.endsWith('4'))
     await page.keyboard.press('Escape')
     await page.getByRole('heading',{name:'测试会话'}).waitFor({timeout:2500})
     return '采集确认、入口检查、保留配对提示、取消、超时、启用、窗口置顶、独立检测、导入、原始明细、筛选与 CSV 通过'

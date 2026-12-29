@@ -1,20 +1,39 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import { Gauge } from 'framework7-react'
-import { ArrowLeft, ArrowLeftRight, Bell, BellOff, Check, CheckCircle2, ChevronRight, CircleAlert,
-  Crosshair, GripHorizontal, Layers, List, Maximize2, Radio, Search, Star, WifiOff, X } from 'lucide-react'
+import { ArrowLeft, ArrowLeftRight, Bell, BellOff, Check, CheckCircle2, ChevronDown, ChevronRight, CircleAlert, CircleArrowDown,
+  Crosshair, GripHorizontal, Layers, List, Maximize2, Pin, PinOff, Radio, Search, Star, Trophy, WifiOff, X } from 'lucide-react'
 import { AlertList, KindIcon, useAlertBanner } from './Alerts.jsx'
 import { Mascot, TaskName } from './Instrument.jsx'
+import { PeakButton, peakHint } from './Leaderboard.jsx'
 import { SpeedDigits } from './MotionUI.jsx'
+import { LensView, useLensRecord } from './LensView.jsx'
 import { useModal } from './Dialog.jsx'
 import { scaleFor } from './motion.mjs'
-import { alertDigest, categories, freshMeter, quotaLow } from './alerts.mjs'
+import { miniNotice, categories, freshMeter, quotaLow } from './alerts.mjs'
 import { windowName } from './quota.mjs'
 import { displayedTask, findSessions, formatSpeed, isRemote, labelState, sessionLabel, taskDetail, taskIdentity } from './sessions.mjs'
 import './mini.css'
 
+// The preview lives inside a dialog, so measure the monitor rather than the page.
+function useSmallLayout(initial){
+  const root=useRef(null)
+  const [small,setSmall]=useState(initial)
+  useLayoutEffect(()=>{
+    const el=root.current
+    function measure(){
+      if(el.clientWidth) setSmall(el.clientWidth<288||el.clientHeight<148)
+    }
+    measure()
+    const observer=new ResizeObserver(measure)
+    observer.observe(el)
+    return ()=>observer.disconnect()
+  },[])
+  return [root,small]
+}
+
 function MiniDial({rate,combined,paused,stale}){
   const maximum=scaleFor(rate??0)
-  const label=rate==null?'暂无速度读数':formatSpeed(rate)+' tok/s，量程 '+maximum+' tok/s'
+  const label=rate==null?'暂无速度读数':'近 60 秒 '+formatSpeed(rate)+' tok/s，量程 '+maximum+' tok/s'
   return <div className="mini-dial" title={label}>
     <Gauge className="speed-ring" size={112} borderWidth={5}
       value={(rate??0)/maximum} borderColor={rate>0?'var(--chart)':'transparent'} borderBgColor="var(--track)"
@@ -25,77 +44,122 @@ function MiniDial({rate,combined,paused,stale}){
   </div>
 }
 
-function MiniQuota({table,prefs}){
+function MiniQuota({table,prefs,small}){
   const m=table.meter
   if(table.failed||!m||!Number.isFinite(m.used)) return <span>{table.failed?'额度待更新':'暂无额度回报'}</span>
   const fresh=freshMeter(m,table.time)
   const low=quotaLow(m,table.time,prefs)
   const value=Number((100-m.used).toFixed(1))
+  const period=windowName(m.minutes)
+  const label=(fresh?'':'上次')+period+'余'
+  const hint=low?'已达 '+prefs.low+'% 提醒线':''
+  let caption=label
+  if(small&&!fresh) caption=<>上次<span className="mini-period" data-stale>{period}余</span></>
+  else if(small&&m.minutes!==10080) caption=<><span className="mini-period">{period}</span>余</>
   return <span className="mini-quota" data-low={low||undefined}
-    title={low?'已达 '+prefs.low+'% 提醒线':undefined}>
+    title={small?[label+' '+value+'%',hint].filter(Boolean).join(' · '):hint||undefined}>
     {fresh&&<progress aria-hidden="true" max="100" value={value}/>}
-    <span>{!fresh?'上次':''}{windowName(m.minutes)}余 <b>{value}%</b></span>
+    <span>{caption} <b>{value}%</b></span>
   </span>
 }
 
-function MiniFooter({table,center,bell,open}){
-  const {pending,prefs,count,muted}=center
+function MiniPin({center}){
+  const pinned=center.prefs.miniPinned!==false
+  return <button type="button" className="mini-pin" aria-label="悬浮窗始终置顶" aria-pressed={pinned}
+    title={center.desktop?(pinned?'取消悬浮窗置顶':'将悬浮窗置顶'):'预览悬浮窗置顶开关，置顶在桌面版生效'}
+    onClick={()=>center.updatePrefs({miniPinned:!pinned})}>
+    {pinned?<Pin/>:<PinOff/>}
+  </button>
+}
+
+function MiniFooter({table,center,bell,open,updateVersion,restore,busy,small,status}){
+  const {pending,prefs,count,muted,error}=center
   const {items,dismiss,bindings}=useAlertBanner(center,bell)
-  const notice=items.length&&!table.failed?alertDigest(items):null
+  const notice=miniNotice(items,table.failed)
   const task=items.length===1?items[0].session:null
   const summary=count>1?count+' 条提醒':count===1?categories[pending[0].kind]:muted?'已静音':'提醒中心'
-  const Signal=muted?BellOff:Bell
-  const hint=notice?notice.title+' · '+notice.detail:pending[0]?.detail||'查看提醒与设置'
+  const Signal=error?CircleAlert:muted?BellOff:Bell
+  const hint=notice?notice.title+' · '+notice.detail:error||pending[0]?.detail||'查看提醒与设置'
+  const hasQuota=!table.failed&&Number.isFinite(table.meter?.used)
   return <div className="mini-bottom" data-notice={notice?.kind} {...bindings}>
-    <button ref={bell} className="mini-bell" data-kind={notice?.kind||pending[0]?.kind}
-      aria-label={count?'查看 '+count+' 条提醒':'查看提醒与设置'} title={hint} onClick={open}>
+    {small&&!notice&&<div className="mini-facts">
+      {status}
+      {hasQuota&&<MiniQuota {...{table,prefs,small}}/>}
+    </div>}
+    <button ref={bell} className="mini-bell" data-kind={notice?.kind||(error?'error':pending[0]?.kind)}
+      aria-label={error&&!notice?'查看错误':count?'查看 '+count+' 条提醒':'查看提醒与设置'} title={hint} onClick={open}>
       {notice?<><KindIcon kind={notice.kind}/>
         <span className="mini-notice-copy" role="status"><strong>{notice.title}</strong>
           {items.length===1?<span className="mini-notice-detail">
             <TaskName name={task?.name||notice.detail}/>
             {task?.project&&<span> · {task.project}</span>}
           </span>:<span className="mini-notice-all">查看全部</span>}
-        </span></>:<><Signal/>{summary}</>}
-      <ChevronRight aria-hidden="true"/>
+        </span></>:<><Signal/>{!small&&<span className="mini-summary">{error?'查看错误':summary}</span>}
+        {small&&count>0&&<span className="mini-count">{count>99?'99+':count}</span>}</>}
+      {!small&&<ChevronRight aria-hidden="true"/>}
     </button>
-    {notice?<button className="mini-dismiss" aria-label="收起小窗提示" title="收起提示，保留提醒"
-      onClick={dismiss}><X/></button>:<MiniQuota {...{table,prefs}}/>}
+    {!notice&&updateVersion&&<button className="mini-update" disabled={busy} onClick={()=>restore('update')}
+      aria-label={'查看新版本 '+updateVersion} title={'查看新版本 '+updateVersion}>
+      <CircleArrowDown aria-hidden="true"/>新版
+    </button>}
+    {notice?<button className="mini-dismiss" aria-label="收起悬浮窗提示" title="收起提示，保留提醒"
+      onClick={dismiss}><X/></button>:<>
+      {!small&&<MiniQuota {...{table,prefs}}/>}
+      <MiniPin center={center}/>
+    </>}
   </div>
 }
 
-function MiniStatus({table,combined,selected,rate}){
+function MiniStatus({table,combined,selected,rate,restore,busy,small}){
   const failed=table.failed
   const done=!combined&&selected?.finished
   const caution=!combined&&(selected?.outcome==='aborted'||selected?.activity==='approval')
   const text=failed?'已断开，等待重连':combined?
     table.speeds.count?table.speeds.count+' 个可测':table.rows.length?'暂无可测会话':'暂无会话':
     selected?taskDetail(selected,table.time):'暂无选中会话'
+  const tone=failed||caution?'warning':done?'good':''
+  if(small){
+    const state=failed||combined||!selected||selected.unavailable?text:labelState(selected,table.time)
+    return <span className={'mini-scope '+tone} title={text}>
+      {state==='有更新'&&rate>0?'有输出':state}
+    </span>
+  }
   const Icon=failed?WifiOff:caution?CircleAlert:done?CheckCircle2:Radio
-  return <div className="mini-scope" data-long={text.length>10||undefined}>
-    <span className={failed||caution?'warning':done?'good':''} title={text}><Icon/><span>{text}</span></span>
+  const wide=table.speeds.count>=100||table.peaks?.speed>=100000
+  return <div className="mini-scope" data-wide={wide||undefined} data-long={text.length>10||undefined}>
+    <span className={tone} title={text}><Icon/><span>{text}</span></span>
     {!failed&&rate!=null&&<span>近 60 秒</span>}
+    {combined&&table.peaks&&<PeakButton mini peaks={table.peaks} disabled={busy} open={()=>restore('peaks')}/>}
   </div>
 }
 
-function MiniTasks({table,pins,following,choose,close,controls}){
+function MiniTasks({table,pins,following,choose,close,controls,small,combined,restore,busy,desktop}){
   const [query,setQuery]=useState('')
   const rows=table.failed?[]:findSessions(table.rows,query,pins,false)
   return <section className="mini-inbox mini-tasks" aria-label="切换任务">
     <div className="mini-bar">
       <button onClick={close} aria-label="返回速度"><ArrowLeft/></button>
       <label><Search/><input type="search" aria-label="搜索可切换的任务" autoFocus
-        value={query} onChange={e=>setQuery(e.target.value)} placeholder="任务、项目、设备"/></label>
+        value={query} onChange={e=>setQuery(e.target.value)} placeholder={small?'搜索':'任务、项目、设备'}/></label>
       <span role="status">{table.filtered?'筛选内 ':''}{rows.length} 项</span>
       {controls}
     </div>
     <div className="mini-feed" key={query}>
+      {small&&!query.trim()&&<div className="mini-choices">
+        <button aria-pressed={combined} onClick={()=>choose(null)}>
+          <Layers/>{table.filtered?'筛选会话':'全部会话'}{combined&&<Check/>}
+        </button>
+        {desktop&&table.peaks&&<button aria-label="查看会话排行榜" disabled={busy} onClick={()=>restore('peaks')}>
+          <Trophy/>排行榜
+        </button>}
+      </div>}
       {!rows.length&&<p>{table.failed?'已断开，等待重连':query?'没有匹配的任务':'当前列表暂无任务'}</p>}
       {rows.map(row=>{
         const pinned=pins.includes(row.key)
         const current=row.key===following
         const source=[isRemote(row)&&row.device,row.project].filter(Boolean).join(' · ')
         const state=labelState(row,table.time)
-        const info=[pinned&&'收藏',source,row.name,state].filter(Boolean).join(' · ')
+        const info=[pinned&&'收藏',source,row.name,state,peakHint(row.peak)].filter(Boolean).join(' · ')
         const speed=row.finished||!Number.isFinite(row.rate)||state==='未计速'?state:formatSpeed(row.rate)+' tok/s'
         return <button key={row.key} className="mini-task" aria-pressed={current} title={info}
           aria-label={'跟随 '+info} onClick={()=>choose(row)}>
@@ -103,14 +167,15 @@ function MiniTasks({table,pins,following,choose,close,controls}){
             <TaskName name={row.name}/>
             <small>{pinned&&<Star/>}<span>{source||'本机'}{current?' · 跟随中':''}</span></small>
           </span>
-          <span>{speed}</span>{current?<Check/>:<ChevronRight/>}
+          <span>{speed}{row.peak&&<span className="session-peak">最高 {formatSpeed(row.peak.speed/10)}</span>}</span>
+          {current?<Check/>:<ChevronRight/>}
         </button>
       })}
     </div>
   </section>
 }
 
-export function MiniView({table,combined,setCombined,paused,center,restore,followFromMini,busy,error,controls}){
+export function MiniView({table,combined,setCombined,paused,center,restore,followFromMini,busy,error,closeWindow,updateVersion}){
   const [watched,setWatched]=useState(()=>taskIdentity(table.selected))
   const selected=displayedTask(table.rows,table.allRows,table.selected,watched)
   const name=sessionLabel(selected)??'暂无会话'
@@ -120,12 +185,22 @@ export function MiniView({table,combined,setCombined,paused,center,restore,follo
   const raw=combined?table.speeds.total:selected?.rate
   const rate=table.failed||!Number.isFinite(raw)?null:Number(formatSpeed(raw))
   const {pending:items,prefs}=center
+  const [root,small]=useSmallLayout(prefs.miniSize==='small')
   const [panel,setPanel]=useState(null)
+  const lens=prefs.miniSize==='small'
+  const controls=closeWindow&&<button type="button" className="mini-close" aria-label="关闭悬浮窗"
+    title={center.desktop?'收起到托盘，继续监控':'关闭悬浮窗'} onClick={closeWindow}><X/></button>
+  const scope=combined?(table.filtered?'filter':'all'):'task:'+selected?.key
+  const task=!combined&&selected?.peak
+  const record=useLensRecord(lens&&!panel,scope,rate,combined?table.peaks:
+    {task:task?.speed,storageError:table.peaks?.singleError})
   const back=useRef(null),bell=useRef(null),switcher=useRef(null),previous=useRef(null)
   const close=()=>setPanel(null)
   function choose(task){
-    setWatched(taskIdentity(task))
-    followFromMini(task)
+    if(task){
+      setWatched(taskIdentity(task))
+      followFromMini(task)
+    }else setCombined(true)
     close()
   }
   useLayoutEffect(()=>{
@@ -134,49 +209,61 @@ export function MiniView({table,combined,setCombined,paused,center,restore,follo
     previous.current=panel
   },[panel])
   const Scope=combined?Layers:Crosshair
-  return <main className="mini" aria-label="悬浮监控" data-still={paused||undefined}
+  const status=<MiniStatus {...{table,combined,selected,rate,restore,busy,small}}/>
+  const source=[!combined&&selected?.project,caption,peakHint(task)].filter(Boolean).join(' · ')
+  const detail=combined?(table.speeds.count?table.speeds.count+' 个可测':table.rows.length?'暂无可测会话':'暂无会话'):
+    selected?taskDetail(selected,table.time):'暂无会话'
+  return <main ref={root} className="mini" data-small={small||undefined} aria-label="悬浮窗" data-still={paused||undefined}
+    data-lens={lens&&!panel||undefined} data-lens-panel={lens&&panel||undefined}
     onKeyDown={e=>{
       if(e.key==='Escape'&&panel&&!e.nativeEvent.isComposing){
         e.preventDefault()
         close()
       }
     }}>
-    {panel==='tasks'?<MiniTasks table={table} following={combined?null:selected?.key} pins={prefs.pins}
-      choose={choose} close={close} controls={controls}/>:panel==='inbox'?<section className="mini-inbox" aria-label="小窗提醒">
+    {panel==='tasks'?<MiniTasks table={table} following={combined?null:selected?.key} pins={prefs.pins} desktop={center.desktop}
+      small={small||lens} {...{choose,close,controls,combined,restore,busy}}/>:panel==='inbox'?<section className="mini-inbox" aria-label="悬浮窗提醒">
       <div className="mini-bar">
-        <button ref={back} onClick={close}><ArrowLeft/>返回速度</button>
-        <button className="mini-all" disabled={busy} onClick={()=>restore('inbox')}>全部提醒与设置<Maximize2/></button>
+        <button ref={back} onClick={close} aria-label="返回速度" title="返回速度"><ArrowLeft/><span>返回速度</span></button>
+        <button className="mini-all" disabled={busy} title="全部提醒与设置" aria-label="全部提醒与设置"
+          onClick={()=>restore('inbox')}>全部提醒与设置<Maximize2/></button>
         {controls}
       </div>
       <div className="mini-feed">
+        {center.error&&<div className="warning" role="alert">{center.error}</div>}
         {items.length?<AlertList items={items} jump={restore} pins={prefs.pins} compact group/>:<p>{table.failed?'已断开，等待重连':'暂无待查看的提醒'}</p>}
       </div>
-    </section>:<>
+    </section>:lens?<LensView {...{table,center,controls,restore,busy,rate,paused,caption,source,detail,
+      record,combined,switcher,bell,updateVersion}} pin={<MiniPin center={center}/>}
+      showTasks={()=>setPanel('tasks')} open={()=>setPanel('inbox')}/>:<>
       <div className="mini-bar">
-        <button className="mini-scope-toggle" title={[!combined&&selected?.project,caption,action].filter(Boolean).join(' · ')}
+        {!small&&<button className="mini-scope-toggle" title={source+' · '+action}
           aria-label={caption+' · '+action}
           onClick={()=>setCombined(!combined,selected)} disabled={combined&&!selected}>
           <Scope/><TaskName name={scopeText}/><ArrowLeftRight/>
+        </button>}
+        {!small&&<span className="mini-grip" title="拖动窗口"><GripHorizontal aria-hidden="true"/></span>}
+        <button ref={switcher} className="mini-switch" onClick={()=>setPanel('tasks')} aria-label="换任务"
+          aria-description={small?source:undefined} title={small?source+' · 换任务':'换任务'}>
+          {small?<><TaskName name={caption}/><ChevronDown/></>:<><List/><span>换任务</span></>}
         </button>
-        <span className="mini-grip" title={controls?'拖动窗口，双击切换大小':'拖动窗口'}><GripHorizontal aria-hidden="true"/></span>
-        <button ref={switcher} className="mini-switch" onClick={()=>setPanel('tasks')}
-          title="从当前列表选择跟随任务"><List/>换任务</button>
-        <button className="restore" title="返回实时监控" aria-label="返回实时监控"
-          disabled={busy} onClick={()=>restore(null)}><Maximize2/></button>
+        <button className="restore" title="返回主窗口" aria-label="返回主窗口"
+          disabled={busy} onClick={()=>restore(null)}><ArrowLeft/></button>
         {controls}
       </div>
       <div className="mini-reading">
-        {!combined&&selected&&<div className="mini-project" title={name}>
+        {!small&&!combined&&selected&&<div className="mini-project" title={name}>
           {prefs.pins.includes(selected.key)&&<Star/>}
           <TaskName name={name}/>
+          {task&&<PeakButton mini task={task} disabled={busy} open={()=>restore('peaks')}/>}
         </div>}
-        <div className="mini-number" data-wide={formatSpeed(rate).length>=6||undefined}>
+        <div className="mini-number" title={small?'近 60 秒平均输出速度':undefined} data-wide={formatSpeed(rate).length>=6||undefined}>
           {rate==null?'—':<SpeedDigits rate={rate} paused={paused}/>}<small>tok/s</small>
         </div>
-        <MiniStatus {...{table,combined,selected,rate}}/>
+        {!small&&status}
       </div>
       <MiniDial {...{rate,combined,paused}} stale={table.failed}/>
-      <MiniFooter {...{table,center,bell}} open={()=>setPanel('inbox')}/>
+      <MiniFooter {...{table,center,bell,updateVersion,restore,busy,small,status}} open={()=>setPanel('inbox')}/>
     </>}
     {error&&<div className="mini-error" role="alert">{error}</div>}
   </main>
@@ -185,10 +272,14 @@ export function MiniView({table,combined,setCombined,paused,center,restore,follo
 // The offline example can only move inside its own page. WebView2 handles real windows.
 export function MiniPreview(props){
   const ref=useModal()
+  const {miniSize,miniTransparency=0}=props.center.prefs
+  useLayoutEffect(()=>{
+    if(miniSize==='small') ref.current.focus({preventScroll:true})
+  },[miniSize,ref])
   const origin=useRef(null)
   function begin(event){
     if(event.button!==0||!event.isPrimary||event.target.closest('button,input,label')) return
-    if(!event.target.closest('.mini-bar,.mini-reading,.mini-dial')) return
+    if(!event.target.closest('.mini-bar,.mini-reading,.mini-dial,.lens')) return
     const el=event.currentTarget
     const rect=el.getBoundingClientRect()
     origin.current={dx:event.clientX-rect.left,dy:event.clientY-rect.top}
@@ -200,7 +291,8 @@ export function MiniPreview(props){
     el.style.setProperty('--left',event.clientX-origin.current.dx+'px')
     el.style.setProperty('--top',event.clientY-origin.current.dy+'px')
   }
-  return <dialog ref={ref} aria-label="悬浮小窗预览" className="mini-preview"
+  return <dialog ref={ref} aria-label="悬浮窗预览" className="mini-preview"
+    data-size={miniSize} style={{opacity:(100-miniTransparency)/100}}
     onCancel={event=>{event.preventDefault();props.restore(null)}}
     onPointerDown={begin} onPointerMove={move} onLostPointerCapture={()=>{origin.current=null}}>
     <MiniView {...props}/>

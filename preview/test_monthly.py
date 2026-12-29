@@ -138,3 +138,63 @@ class MonthTests(unittest.TestCase):
         self.assertEqual((row["count"],row["tokens"],row["usd"],row["credits"]),(1,30,.00168,.0415))
         self.assertTrue(row["partial"])
         self.assertEqual(self.h.query(dict(view="calls",hours=360),now)["filtered"],0)
+
+    def current_log(self, now):
+        path = self.home/"sessions/current.jsonl"
+        path.parent.mkdir()
+        path.touch()
+        with closing(sqlite3.connect(self.home/"state_5.sqlite")) as db,db:
+            db.execute("CREATE TABLE threads(id,name,rollout_path,updated_at,archived)")
+            db.execute("INSERT INTO threads VALUES('abc','demo',?,?,0)",(str(path),now))
+        return path
+
+    def append_days(self, path, *days):
+        with path.open("a",encoding="utf-8") as log:
+            for i,day in enumerate(days,1):
+                data=json.loads(usage(i,20,20*i))
+                data["timestamp"]=day+"T12:00:00"
+                data["payload"]["response_id"]=f"usage-{day}-{i}"
+                log.write(json.dumps(data,separators=(",",":"))+"\n")
+
+    def test_active_file_includes_older_batches_in_backfill_before_releasing_them(self):
+        now=midnight("2026-12-28")
+        self.append_days(self.current_log(now),"2026-12-01","2026-12-27")
+        for stamp in (now,now+1):
+            self.h.sync(stamp)
+            self.assertEqual(self.h.query(dict(view="months"),stamp)["current"]["tokens"],40)
+            self.assertEqual(self.h.query(dict(view="calls",hours=360),stamp)["filtered"],1)
+
+    def test_out_of_order_append_refreshes_the_earliest_affected_day(self):
+        now=midnight("2026-12-28")
+        path=self.current_log(now)
+        self.h.sync(now)
+        self.append_days(path,"2026-12-27","2026-12-24")
+        self.h.sync(now+2)
+        self.assertEqual(self.h.query(dict(view="months"),now+2)["current"]["tokens"],40)
+
+    def test_clock_catches_up_before_midnight_while_another_day_is_appended(self):
+        now=midnight("2026-12-23")
+        path=self.current_log(now)
+        self.append_days(path,"2026-12-23")
+        with self.h.reuse_queries():
+            self.h.sync(now+60)
+            self.assertEqual(self.h.query(dict(view="months"),now+60)["current"]["count"],0)
+            self.append_days(path,"2026-12-24")
+            self.h.sync(now+2*86400)
+            self.assertEqual(self.h.query(dict(view="calls",hours=360),now+2*86400)["filtered"],2)
+            self.assertEqual(self.h.query(dict(view="months"),now+2*86400)["current"]["count"],2)
+
+    def test_new_local_session_replaces_earlier_paired_day_without_double_counting(self):
+        from preview.history import digest
+        now=midnight("2026-12-23")
+        path=self.current_log(now)
+        with closing(sqlite3.connect(self.path)) as db,db:
+            db.execute("""INSERT INTO paired_batches VALUES('r',?,'remote',?,'','m',55,1,
+                          NULL,NULL,NULL,'direct','')""",(digest("abc")[:16],now-100))
+        with self.h.reuse_queries():
+            self.h.sync(now)
+            self.assertEqual(self.h.query(dict(view="months"),now)["current"]["tokens"],55)
+            self.append_days(path,"2026-12-23")
+            self.h.sync(now+86400)
+            month=self.h.query(dict(view="months"),now+86400)
+            self.assertEqual([(r["day"],r["tokens"]) for r in month["days"]],[("2026-12-23",20)])

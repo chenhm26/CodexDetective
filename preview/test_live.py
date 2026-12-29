@@ -1,13 +1,16 @@
 import json
+import tempfile
 import threading
 import unittest
-from unittest.mock import Mock
+from pathlib import Path
+from unittest.mock import Mock, patch
 from types import SimpleNamespace
 from http.client import HTTPConnection
 
 from codex_speed import Session
 from model_audit import Reports
-from test_codex_speed import event, usage
+from peak_records import PeakRecords
+from test_codex_speed import event, record, usage
 from preview.live import Handler, LiveServer, snapshot, allowed, row, preview_running
 
 
@@ -42,6 +45,126 @@ class LiveTests(unittest.TestCase):
         view = row(self.s,self.reports,8)
         self.assertEqual((view["requested"],view["reported"],view["rate"],view["batch"]),
                          ("model-request","未采集",2.0,30.0))
+
+    def models(self, now, reports=None):
+        counts = {}
+        view = row(self.s, reports or self.reports, now, model_counts=counts)
+        self.assertNotIn("private-turn", json.dumps(view))
+        models = counts[view["key"]].groups
+        self.assertEqual(sum(tokens for tokens, _ in models.values()), view["minute_tokens"])
+        return models
+
+    def test_peak_prefers_reply_over_request_and_never_borrows_local_replies_for_remote(self):
+        self.assertEqual(self.models(8), {"model-request": (120, "requested")})
+        self.reports.add_response({"object":"response","id":"5","model":"gpt-6-luna"})
+        self.assertEqual(self.models(9), {"gpt-6-luna": (120, "reported")})
+        self.assertEqual(self.models(9, Reports()), {"model-request": (120, "requested")})
+        self.reports.add_response({"object":"response","id":"5","model":"other"})
+        self.assertEqual(self.models(10), {"": (120, "conflict")})
+
+    def test_peak_uses_the_choice_at_output_time_and_only_positive_batches_in_the_minute(self):
+        self.s.feed(record(7, "turn_context", dict(turn_id="second",model="gpt-6-luna")))
+        self.s.feed(usage(8, 60, 60, turn="second"))
+        self.s.feed(record(9, "turn_context", dict(turn_id="third",model="gpt-6.3-astra")))
+        self.s.feed(usage(10, 0, 0, turn="third"))
+        self.s.feed(usage(11, 90, 90, turn="fourth"))
+        self.assertEqual(self.models(10), {"model-request": (120, "requested"), "gpt-6-luna": (60, "selected")})
+        self.assertEqual(self.models(65), {"gpt-6-luna": (60, "selected"), "": (90, "unknown")})
+        self.assertEqual(self.models(71), {})
+
+    def test_peak_includes_batches_beyond_the_trimmed_chart_and_discards_invalid_model_names(self):
+        self.reports.add_response({"object":"response","id":"5","model":"gpt-6-luna"})
+        self.s.feed(record(6, "turn_context", dict(turn_id="next",model="private words")))
+        for t in range(7, 41):
+            self.s.feed(usage(t, 1, t, turn="next"))
+        del self.s.calls[:-30]
+        self.assertEqual(self.models(41), {"gpt-6-luna": (120, "reported"), "": (34, "unknown")})
+
+    def test_cached_minute_tracks_future_expiry_and_replacement_outside_the_chart(self):
+        cache = {}
+        def measure(session, now, reports):
+            counts = {}
+            view = row(session, reports, now, model_counts=counts, cache=cache)
+            return counts[view["key"]].groups
+
+        def session(name):
+            current = Session("abc")
+            current.feed(usage(5, 120, 120).replace(b'"thread_id"', b'"model":"' + name + b'","thread_id"'))
+            current.feed(usage(55, 80, 200))
+            for t in range(10, 41):
+                current.feed(usage(t, 1, t))
+            del current.calls[:-30]
+            return current
+
+        local = session(b"first")
+        self.assertEqual(measure(local, 41, self.reports), {"first":(120,"requested"), "":(31,"unknown")})
+        with patch("preview.live.batch_model", side_effect=AssertionError("duplicate model lookup")):
+            self.assertEqual(measure(local, 54, self.reports), {"first":(120,"requested"), "":(31,"unknown")})
+        self.assertEqual(measure(local, 55, self.reports)[""], (111,"unknown"))
+        replacement = session(b"second")
+        self.assertIn("second", measure(replacement, 56, self.reports))
+        self.reports.add_response({"object":"response","id":"5","model":"observed"})
+        self.assertIn("observed", measure(replacement, 57, self.reports))
+        self.reports.changed.clear()
+        self.assertIn("second", measure(replacement, 58, Reports()))
+        self.assertEqual(measure(replacement, 65, self.reports), {"":(111,"unknown")})
+        self.assertEqual(measure(replacement, 110, self.reports), {"":(80,"unknown")})
+        self.assertEqual(measure(replacement, 115, self.reports), {})
+
+    def test_identical_model_names_merge_without_claiming_all_batches_were_verified(self):
+        self.reports.add_response({"object":"response","id":"5","model":"GPT-6-Luna"})
+        self.s.feed(record(6, "turn_context", dict(turn_id="second",model="gpt-6-luna")))
+        self.s.feed(usage(7, 30, 30, turn="second"))
+        self.assertEqual(self.models(7), {"gpt-6-luna": (150, "selected")})
+
+    def test_late_evidence_replaces_only_the_same_window_and_restores_earlier_best(self):
+        with tempfile.TemporaryDirectory() as folder:
+            singles = PeakRecords(Path(folder)).singles
+            def measure(t, session):
+                counts = {}
+                view = row(session, self.reports, t, model_counts=counts)
+                return singles.observe([view], t, model_counts=counts)
+
+            earlier = Session("other")
+            earlier.feed(usage(2, 60, 60, thread="other").replace(
+                b'"thread_id"', b'"model":"model-request","thread_id"'))
+            measure(3, earlier)
+            self.assertEqual(measure(6, self.s)["singleModel"]["name"], "model-request")
+            self.reports.add_response({"object":"response","id":"5","model":"gpt-6-luna"})
+            result = measure(7, self.s)
+            self.assertEqual(result["singleAt"], 6)
+            self.assertEqual(result["singleModel"], dict(name="gpt-6-luna", source="reported"))
+            self.assertEqual([(p["model"]["name"], p["speed"], p["at"]) for p in result["byModel"]],
+                             [("gpt-6-luna", 20, 6), ("model-request", 10, 3)])
+            self.assertEqual(PeakRecords(Path(folder)).singles.observe([], 8), result)
+            self.reports.add_response({"object":"response","id":"5","model":"another"})
+            conflict = measure(9, self.s)
+            self.assertEqual(conflict["singleModel"]["source"], "conflict")
+            self.assertEqual(conflict["byModel"], result["byModel"][1:])
+            self.assertEqual(PeakRecords(Path(folder)).singles.observe([], 10), conflict)
+
+    def test_corrected_model_survives_failed_save_and_does_not_reassign_a_different_tied_batch(self):
+        with tempfile.TemporaryDirectory() as folder:
+            singles = PeakRecords(Path(folder)).singles
+            def measure(t):
+                counts = {}
+                view = row(self.s, self.reports, t, model_counts=counts)
+                return singles.observe([view], t, model_counts=counts)
+
+            measure(6)
+            self.reports.add_response({"object":"response","id":"5","model":"luna"})
+            with patch("peak_records.sqlite3.connect", side_effect=OSError):
+                failed = measure(7)
+            self.assertTrue(failed["singleError"])
+            self.assertEqual(failed["singleModel"]["name"], "luna")
+            saved = measure(8)
+            self.s.feed(usage(66, 120, 120, turn="another"))
+            self.reports.add_response({"object":"response","id":"66","model":"astra"})
+            tied = measure(67)
+            self.assertEqual(tied["singleModel"], saved["singleModel"])
+            self.assertEqual(tied["singleAt"], 6)
+            self.assertEqual([p["model"]["name"] for p in tied["byModel"]], ["luna", "astra"])
+            self.assertEqual(PeakRecords(Path(folder)).singles.observe([], 68), tied)
 
     def test_cancelled_page_read_only_ignores_client_disconnects(self):
         request = Mock()
@@ -89,6 +212,50 @@ class LiveTests(unittest.TestCase):
             worker.start()
             try:
                 self.assertTrue(preview_running(server.server_port))
+            finally:
+                server.shutdown()
+                worker.join()
+
+    def test_http_client_resumes_only_from_its_own_last_snapshot(self):
+        monitor = SimpleNamespace(sessions={"abc":self.s}, reports=self.reports, home=None,
+                                  refresh=Mock(return_value=[]))
+        with LiveServer(0, b"", monitor) as server:
+            server.remote = None
+            worker = threading.Thread(target=server.serve_forever, daemon=True)
+            worker.start()
+            def fetch(now, base=None, compact=False):
+                headers = {"X-Codex-Monitor":"1"}
+                if base:
+                    headers["X-Monitor-Base"] = base
+                if compact:
+                    headers["X-Monitor-Recent"] = "1"
+                conn = HTTPConnection("127.0.0.1", server.server_port, timeout=3)
+                try:
+                    with patch("preview.live.time.time",return_value=now):
+                        conn.request("GET", "/sessions/1", headers=headers)
+                        response = conn.getresponse()
+                        self.assertEqual(response.status,200)
+                        return json.loads(response.read())
+                finally:
+                    conn.close()
+            try:
+                first = fetch(9)
+                delta = fetch(10, first["revision"])
+                self.assertEqual((delta["rows"],delta["order"]), ([],[first["rows"][0]["key"]]))
+                self.assertEqual(fetch(10)["rows"], first["rows"])
+                self.s.feed(usage(11,30,150,turn="private-turn"))
+                changed = fetch(12,delta["revision"],compact=True)
+                row = changed["rows"][0]
+                self.assertEqual((row["keepRecent"],len(row["recent"])),(1,1))
+                self.assertEqual(fetch(12,delta["revision"],compact=True), changed)
+                same = fetch(12,changed["revision"],compact=True)
+                self.assertEqual((same["revision"], same["rows"]), (changed["revision"], []))
+                self.s.feed(event(13,"task_complete"))
+                legacy = fetch(14,changed["revision"])["rows"][0]
+                self.assertTrue(legacy["finished"])
+                self.assertNotIn("keepRecent",legacy)
+                self.assertEqual(len(legacy["recent"]),2)
+                self.assertNotIn("base",fetch(15,first["revision"],compact=True))
             finally:
                 server.shutdown()
                 worker.join()

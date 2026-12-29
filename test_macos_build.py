@@ -20,7 +20,13 @@ class MacBundleTests(unittest.TestCase):
         self.page = self.contents / "Resources/preview/exports/desktop.html"
         self.page.write_bytes(b'<script type="module" src="./desktop.js"></script>')
         self.page.with_name("desktop.js.gz").write_bytes(gzip.compress(
-            b"codexDetective monitor.png dragon.png detective.png"))
+            b"codexDetective monitor.png dragon.png detective.png lens-frame.webp lens-expressions.webp"))
+
+    def test_missing_lens_expressions_fails_before_launch(self):
+        from macos.verify import check_contents
+        (self.contents / "Resources/preview/public/lens-expressions.webp").unlink(missing_ok=True)
+        with self.assertRaisesRegex(FileNotFoundError, "lens-expressions.webp"):
+            check_contents(self.app)
 
     def test_app_uses_the_product_version_and_native_mac_launcher(self):
         from macos.verify import check_contents
@@ -47,7 +53,7 @@ class MacBundleTests(unittest.TestCase):
     def test_disallow_windows_binaries_and_user_data(self):
         from macos.verify import check_contents
         for name in ("CodexSpeedCapture.exe", "history.sqlite3", "user.jsonl", "monitor-settings.json",
-                     "update-channel.txt", "auth.json"):
+                     "update-channel.txt", "auth.json", "activity-id.txt", "device-sync.key", "device-sync-id.key"):
             with self.subTest(name=name):
                 item = self.contents / "Resources" / name
                 item.touch()

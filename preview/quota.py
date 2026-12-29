@@ -2,7 +2,7 @@
 import math
 import re
 
-from pricing import LIMIT, valid_counts
+from pricing import LIMIT, priced_rows, valid_counts
 
 
 def accounting_row(uid, call):
@@ -11,27 +11,120 @@ def accounting_row(uid, call):
     return uid, call.inputs, call.cached, call.writes
 
 
-def prepare_quota(db,owners):
-    """Keep the account filter local to this query, after cross-device deduplication."""
+def prepare_quota(db):
+    """Create the account filter once. Each query rolls back its own rows."""
     db.execute("CREATE TEMP TABLE quota_owners(session TEXT PRIMARY KEY, matched INTEGER) WITHOUT ROWID")
-    db.executemany("INSERT INTO quota_owners VALUES(?,?)",owners.items())
-    db.execute("""CREATE TEMP VIEW quota_rows AS
-        SELECT b.*,coalesce(o.matched,CASE WHEN b.device IS NULL THEN 1 END) AS eligible,
+    eligible = "coalesce(o.matched,CASE WHEN b.device IS NULL THEN 1 END) AS eligible"
+    db.execute(f"""CREATE TEMP VIEW quota_events AS
+        SELECT b.*,{eligible} FROM measured_events b LEFT JOIN quota_owners o USING(session)""")
+    db.execute(f"""CREATE TEMP VIEW quota_usage AS
+        SELECT b.*,{eligible},
                b.inputs IS NOT NULL AND b.cached IS NOT NULL AND b.writes IS NOT NULL AS accounted
-        FROM priced_batches b LEFT JOIN quota_owners o USING(session)""")
+        FROM measured_batches b LEFT JOIN quota_owners o USING(session)""")
+    db.execute("CREATE TEMP VIEW quota_rows AS "+priced_rows("quota_usage"))
 
 
-def groups(db, start, end):
-    # Compare each request to the API's context boundary before aggregating.
-    rows = db.execute(f"""
-        SELECT requested AS model, inputs > {LIMIT} AS long, count(*) AS count,
-               sum(inputs) AS inputs, sum(cached) AS cached, sum(writes) AS writes,
-               sum(tokens) AS output
-        FROM quota_rows
-        WHERE at >= ? AND at < ? AND eligible AND accounted
-        GROUP BY requested, inputs > {LIMIT} ORDER BY requested, long
-    """, (start, end))
-    return [dict(row) for row in rows]
+def unfiltered_local(db, start, end):
+    """Check the actual meter interval, which can extend past the selected period."""
+    return db.execute("""SELECT NOT EXISTS (SELECT 1 FROM quota_owners)
+        AND NOT EXISTS (SELECT 1 FROM remote_sessions)
+        AND NOT EXISTS (SELECT 1 FROM paired_batches WHERE at>=? AND at<?)""",
+        (start,end)).fetchone()[0]
+
+
+# Only valid after checking unfiltered_local on the same read snapshot.
+LOCAL_USAGE = """(SELECT b.at,b.requested,b.tokens,a.inputs,a.cached,a.writes,
+    NULL AS device,1 AS eligible,
+    a.inputs IS NOT NULL AND a.cached IS NOT NULL AND a.writes IS NOT NULL AS accounted
+    FROM batches b LEFT JOIN accounting a USING(uid))"""
+
+
+class Sample:
+    def __init__(self):
+        self.total = self.remote = self.accounted_remote = self.unknown = 0
+        self.models = {}
+
+    def add(self, row):
+        if row["eligible"] is None:
+            self.unknown += row["count"]
+            return
+        if not row["eligible"]:
+            return
+        self.total += row["count"]
+        self.remote += row["remote"]
+        if not row["accounted"]:
+            return
+        self.accounted_remote += row["remote"]
+        self.add_model(row)
+
+    def add_model(self, row):
+        key = row["model"],row["long"]
+        group = self.models.setdefault(key,dict(model=key[0],long=key[1]))
+        for field in ("count","inputs","cached","writes","output"):
+            group[field] = group.get(field,0)+row[field]
+
+    def include(self, other):
+        self.total += other.total
+        self.remote += other.remote
+        self.accounted_remote += other.accounted_remote
+        self.unknown += other.unknown
+        for row in other.models.values():
+            self.add_model(row)
+
+    def groups(self):
+        return [self.models[k] for k in sorted(self.models)]
+
+
+class QuotaCache:
+    """Only the last set of meter intervals, never an account identifier."""
+    def __init__(self):
+        self.samples = {}
+        self.counts = {}
+
+    def advance(self, changed):
+        self.samples = {a:r for a,r in self.samples.items() if r[0]<=changed}
+        self.counts = {a:r for a,r in self.counts.items() if r[0]<=changed}
+
+
+def sample_ranges(db, ranges, cache=None):
+    # Split at actual window boundaries. A batch may contribute to the
+    # selected period and both meters, but is read and grouped only once.
+    results = {span:Sample() for span in ranges}
+    points = {point for span in results for point in span}
+    if cache:
+        start,end = ranges[0]
+        # Keep the selected period's moving lower edge out of stable intervals.
+        anchor = math.ceil(start/60)*60
+        if start<anchor<end:
+            points.add(anchor)
+    edges = sorted(points)
+    updated = {}
+    for a,b in zip(edges,edges[1:]):
+        targets = [s for (lo,hi),s in results.items() if lo<=a and b<=hi]
+        if not targets:
+            continue
+        lower,part = a,Sample()
+        if cache and a in cache.samples:
+            upper,previous = cache.samples[a]
+            if upper<=b:
+                part.include(previous)
+                lower = upper
+        if lower<b:
+            source = LOCAL_USAGE if unfiltered_local(db,lower,b) else "quota_usage"
+            rows = db.execute(f"""SELECT eligible,accounted,requested AS model,inputs>{LIMIT} AS long,
+                count(*) AS count,count(device) AS remote,sum(inputs) AS inputs,
+                sum(cached) AS cached,sum(writes) AS writes,sum(tokens) AS output
+                FROM {source} WHERE at>=? AND at<?
+                GROUP BY eligible,accounted,requested,inputs>{LIMIT}""",(lower,b))
+            for row in rows:
+                part.add(row)
+        for target in targets:
+            target.include(part)
+        if cache and len(part.models)<=128:
+            updated[a] = b,part
+    if cache:
+        cache.samples = updated
+    return results
 
 
 def window(raw):
@@ -195,34 +288,110 @@ def current_report(observations, cycles=None):
                 identified=bool(latest.get("scope")),since=ordered[-1] if cut else None)
 
 
-def usage_report(db, report, now, skipped, remote_gap, *, samples=False):
+class MeterHistory:
+    """Advance a repeated observation without changing any percentage boundary."""
+    def __init__(self):
+        self.observations = {}
+        self.cycles = []
+        self.report = None
+        self.since = None
+        self.dirty = True
+
+    def add(self, item):
+        at = item["at"]
+        previous = self.report
+        if not self.dirty and previous and at>previous["at"]:
+            last = self.observations[previous["at"]]
+            if dict(last,at=at)==item and self.repeat(last,at):
+                # Keep the old samples for an out-of-order correction. Equal
+                # samples can share the immutable window and billing details.
+                self.observations[at] = dict(last,at=at)
+                self.report = dict(previous,at=at)
+                return
+        self.observations[at] = item
+        self.dirty = True
+
+    def repeat(self, last, at):
+        if any(w["reset"]<=at for w in last["windows"]):
+            return False
+        if any(w["minutes"]==WEEK_MINUTES for w in last["windows"]):
+            # A delayed former week needs the regular classification again.
+            if not self.cycles or self.cycles[-1]["last"]!=last["at"]:
+                return False
+            self.cycles = [*self.cycles[:-1],dict(self.cycles[-1],last=at)]
+        return True
+
+    def refresh(self, since, now):
+        if self.dirty or self.since!=since or (self.report and self.report["at"]>now+60):
+            self.observations = {at:r for at,r in self.observations.items() if since<=at<=now+60}
+            self.cycles = weekly_cycles(self.observations)
+            self.report = current_report(self.observations,self.cycles)
+            self.since = since
+            self.dirty = False
+        return self.cycles,self.report
+
+
+def sample_span(w, now):
+    if now>=w["reset"] or w.get("delta",0)<=0 or w.get("start") is None:
+        return None
+    # A usage event precedes the percentage update. Match (start, end].
+    return math.nextafter(w["start"],math.inf),math.nextafter(w["end"],math.inf)
+
+
+def meter_counts(db, a, b, cache):
+    lower,counts = a,(0,0,0)
+    if cache and a in cache.counts:
+        upper,previous = cache.counts[a]
+        if upper<=b:
+            lower,counts = upper,previous
+    if lower<b:
+        if unfiltered_local(db,lower,b):
+            sql = "SELECT count(*),0,0 FROM batches WHERE at>=? AND at<?"
+        else:
+            sql = """SELECT count(*) FILTER(WHERE eligible),
+                count(device) FILTER(WHERE eligible),count(*) FILTER(WHERE eligible IS NULL)
+                FROM quota_events WHERE at>=? AND at<?"""
+        added = db.execute(sql,(lower,b)).fetchone()
+        counts = tuple(x+y for x,y in zip(counts,added))
+    return counts
+
+
+def usage_report(db, report, now, skipped, remote_gap, *, samples=None, cache=None):
     if report is None:
         return None
     windows = []
+    updated = {}
     for w in report["windows"]:
         info = dict(w, expired=now >= w["reset"], total=0, remoteCount=0, incomplete=False)
-        if samples:
+        if samples is not None:
             info["sample"] = []
-        if not info["expired"] and w.get("delta",0)>0 and w.get("start") is not None:
-            # A usage event precedes the percentage update. Match (start, end].
-            a, b = (math.nextafter(w[k],math.inf) for k in ("start","end"))
-            if samples:
-                info["sample"] = groups(db,a,b)
-            total,remote,unknown = db.execute("""SELECT count(*) FILTER(WHERE eligible),
-                count(device) FILTER(WHERE eligible),count(*) FILTER(WHERE eligible IS NULL)
-                FROM quota_rows WHERE at>=? AND at<?""",(a,b)).fetchone()
+        span = sample_span(w,now)
+        if span:
+            a,b = span
+            if samples is not None:
+                sample = samples[span]
+                info["sample"] = sample.groups()
+                total,remote,unknown = sample.total,sample.remote,sample.unknown
+            else:
+                total,remote,unknown = meter_counts(db,a,b,cache)
+            updated[a] = b,(total,remote,unknown)
             missing = bool(unknown) or remote_gap>=a
             info.update(total=total,remoteCount=remote,remoteIncomplete=missing,
                         incomplete=missing or any(t>=a for t in skipped))
         windows.append(info)
+    if cache:
+        cache.counts = updated
     return dict(report,windows=windows)
 
 
-def quota_view(db, report, start, end, now, skipped, remote_gap):
+def quota_view(db, report, start, end, now, skipped, remote_gap, cache=None):
     after = report.get("since") if report else None
     start = max(start,after or 0)
-    remote,unknown = db.execute("""SELECT count(device) FILTER(WHERE eligible AND accounted),
-        count(*) FILTER(WHERE eligible IS NULL) FROM quota_rows WHERE at>=? AND at<?""",(start,end)).fetchone()
-    return dict(period=groups(db,start,end),remoteCount=remote,unverified=unknown,
+    spans = [(start,end)]
+    if report:
+        spans.extend(span for w in report["windows"] if (span:=sample_span(w,now)))
+    samples = sample_ranges(db,spans,cache)
+    period = samples[start,end]
+    return dict(period=period.groups(),remoteCount=period.accounted_remote,unverified=period.unknown,
                 remoteIncomplete=remote_gap>0 and remote_gap>=start,
-                report=usage_report(db,report,now,skipped,remote_gap,samples=True))
+                report=usage_report(db,report,now,skipped,remote_gap,samples=samples,cache=cache))

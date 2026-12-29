@@ -1,7 +1,9 @@
 """On-demand request history. Store only model metadata and counters."""
 
 import csv
+import tempfile
 from datetime import datetime
+from pathlib import Path
 
 from pricing import batch_usd
 
@@ -26,31 +28,98 @@ COLUMNS = (
 )
 
 
+FIELDS = tuple(key for key, _ in COLUMNS)
+PAGE_SIZE = 25
+
+
+def turn_notice(turn, session, reports):
+    notices = reports.turn_models(session.thread, turn) | session.reroutes.get(turn, set())
+    return " / ".join(sorted(notices)) or "—"
+
+
 def history_row(call, session, reports):
-    result = reports.compare(call)
-    notices = reports.turn_models(session.thread, call.turn) | session.reroutes.get(call.turn, set())
+    return format_row(call, reports.compare(call), turn_notice(call.turn, session, reports))
+
+
+def format_row(call, result, notice):
     return (
-        datetime.fromtimestamp(call.at).strftime("%Y-%m-%d %H:%M:%S"),
+        datetime.fromtimestamp(call.at).isoformat(" ", timespec="seconds"),
         call.selected or "未知", call.requested or "未知", result.reported or (
             "未返回模型" if result.status == "未返回模型" else "未采集"),
-        result.status, result.source or "—", " / ".join(sorted(notices)) or "—",
+        result.status, result.source or "—", notice,
         call.effort or "—", call.output, f"{call.rate:.1f}" if call.rate is not None else "—",
         call.inputs, call.cached, call.writes, batch_usd(call), call.response, call.turn or "",
     )
 
 
+def names_differ(selected, requested, status):
+    return (status in ("名称不同", "回报有差异")
+            or (selected != "未知" and requested != "未知" and selected.casefold() != requested.casefold()))
+
+
 def is_difference(row):
-    return (row[4] in ("名称不同", "回报有差异")
-            or ("未知" not in row[1:3] and row[1].casefold() != row[2].casefold()))
+    return names_differ(row[1], row[2], row[4])
+
+
+class RecordSnapshot:
+    """Freeze the calls and their evidence, deferring display and CSV formatting."""
+
+    def __init__(self, session, reports, provider, receipts=None):
+        self.provider = provider
+        self.calls = tuple(reversed(session.calls))
+        self.matches = []
+        self.notices = {}
+        self.different = []
+        self.missing = self.no_model = 0
+        for i, call in enumerate(self.calls):
+            match = reports.compare(call, receipt=receipts.get(call.response) if receipts else None)
+            self.matches.append(match)
+            if call.turn not in self.notices:
+                self.notices[call.turn] = turn_notice(call.turn, session, reports)
+            if match.status == "未知":
+                self.missing += 1
+            elif match.status == "未返回模型":
+                self.no_model += 1
+            if names_differ(call.selected or "未知", call.requested or "未知", match.status):
+                self.different.append(i)
+
+    def indices(self, differences):
+        return self.different if differences else range(len(self.calls))
+
+    def rows(self, indices):
+        for i in indices:
+            call = self.calls[i]
+            yield format_row(call, self.matches[i], self.notices[call.turn])
+
+    def view(self, page, differences):
+        indices = self.indices(differences)
+        result = {"provider": self.provider}
+        if page is not None:
+            pages = max(1, (len(indices) + PAGE_SIZE - 1) // PAGE_SIZE)
+            if not 1 <= page <= pages:
+                raise ValueError("明细页码超出范围")
+            result.update(page=page, pages=pages, differences=differences, total=len(self.calls),
+                          filtered=len(indices), missing=self.missing, noModel=self.no_model,
+                          different=len(self.different))
+            indices = indices[(page-1)*PAGE_SIZE:page*PAGE_SIZE]
+        result["rows"] = [dict(zip(FIELDS, row), difference=is_difference(row)) for row in self.rows(indices)]
+        return result
 
 
 def export_csv(path, rows):
-    def cell(value):
-        if isinstance(value, str) and value.lstrip().startswith(("=", "+", "-", "@")):
-            return "'" + value
-        return value
+    def safe_row(row):
+        return ["'" + value if isinstance(value, str) and value.lstrip()[:1] in {"=", "+", "-", "@"}
+                else value for value in row]
 
-    with open(path, "w", newline="", encoding="utf-8-sig") as stream:
-        writer = csv.writer(stream)
-        writer.writerow([title for _, title in COLUMNS])
-        writer.writerows([cell(value) for value in row] for row in rows)
+    # A failure while formatting a later page must leave the destination intact.
+    path = Path(path)
+    stream = tempfile.NamedTemporaryFile(dir=path.parent, mode="w", newline="", encoding="utf-8-sig", delete=False)
+    temp = Path(stream.name)
+    try:
+        with stream:
+            writer = csv.writer(stream)
+            writer.writerow([title for _, title in COLUMNS])
+            writer.writerows(map(safe_row, rows))
+        temp.replace(path)
+    finally:
+        temp.unlink(missing_ok=True)

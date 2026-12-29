@@ -9,7 +9,7 @@ from unittest.mock import patch
 class UpdateTests(unittest.TestCase):
     def setUp(self):
         from updates import UpdateChannel
-        self.feed=UpdateChannel("https://releases.example.invalid/latest.json")
+        self.feed=UpdateChannel("https://releases.example.invalid/latest.json", platform="win32")
         self.binary=b'test installer'
         self.info=dict(version="2.3.4",sha256=hashlib.sha256(self.binary).hexdigest())
 
@@ -56,9 +56,10 @@ class GitHubTests(unittest.TestCase):
         self.setup = "CodexDetective-Setup-x64.exe"
         self.portable = "CodexDetective-Windows-x64.zip"
         self.mac = "CodexDetective-2.3.4-macOS-arm64.dmg"
+        self.deb = "CodexDetective-2.3.4-Linux-amd64.deb"
         self.fetch = self.enterContext(patch("updates.fetch"))
         self.payload = dict(tag_name="v2.3.4", prerelease=False, draft=False,
-                            assets=[self.asset(name) for name in (self.setup, self.portable, self.mac)])
+                            assets=[self.asset(name) for name in (self.setup, self.portable, self.mac, self.deb)])
         self.fetch.side_effect = lambda *_: json.dumps(self.payload).encode()
 
     def asset(self, name):
@@ -89,7 +90,7 @@ class GitHubTests(unittest.TestCase):
         import io
         from updates import GITHUB_LATEST, UpdateChannel
         for platform, action, name in (("win32", "update.save", self.setup), ("win32", "update.zip", self.portable),
-                                       ("darwin", "update.dmg", self.mac)):
+                                       ("darwin", "update.dmg", self.mac), ("linux", "update.deb", self.deb)):
             with self.subTest(action=action), patch("updates.build_opener") as opener:
                 channel = UpdateChannel(GITHUB_LATEST, platform=platform)
                 channel.check()
@@ -102,7 +103,18 @@ class GitHubTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     channel.save(path.with_suffix(".other"), action)
                 with self.assertRaises(ValueError):
-                    channel.save(path, "update.save" if platform=="darwin" else "update.dmg")
+                    channel.save(path, "update.save" if platform!="win32" else "update.dmg")
+
+    def test_linux_never_falls_back_to_other_architectures_or_windows(self):
+        from updates import GITHUB_LATEST, NoPackage, UpdateChannel
+        channel = UpdateChannel(GITHUB_LATEST, platform="linux")
+        channel.check()
+        self.assertEqual(list(channel.assets), ["update.deb"])
+        self.payload["assets"][-1] = self.asset(self.deb.replace("amd64", "arm64"))
+        with self.assertRaises(NoPackage):
+            channel.check()
+        with self.assertRaises(NoPackage):
+            UpdateChannel(GITHUB_LATEST, platform="unknown").check()
 
     def test_failed_recheck_forgets_the_previous_download(self):
         self.channel.check()

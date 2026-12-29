@@ -1,6 +1,63 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { findSessions, taskDetail } from '../src/sessions.mjs'
+import { findSessions, peakModelText, taskDetail } from '../src/sessions.mjs'
+import { mergeSessions } from '../src/local.mjs'
+
+test('纪录区分回包、请求和当时选用的模型，旧纪录不猜测',()=>{
+  const name='gpt-6-luna'
+  assert.equal(peakModelText({name,source:'reported'}),'gpt-6-luna（回包）')
+  assert.equal(peakModelText({name,source:'requested'}),'gpt-6-luna（请求）')
+  assert.equal(peakModelText({name,source:'selected'}),'gpt-6-luna（选用）')
+  assert.equal(peakModelText(),'未记录模型')
+  assert.equal(peakModelText({name:'',source:'unknown'}),'模型未知')
+  assert.equal(peakModelText({name:'',source:'conflict'}),'回包模型有冲突')
+})
+
+test('混合窗口在摘要里只标记多模型，详情列出已知模型',()=>{
+  const mixed={name:'astra / luna',source:'mixed'}
+  assert.equal(peakModelText(mixed,true),'多模型')
+  assert.equal(peakModelText(mixed),'多模型 · astra / luna')
+  assert.equal(peakModelText({name:'luna',source:'partial'}),'部分模型未知 · luna')
+})
+
+test('按刷新批次复用未变会话，按最新顺序增删，旧元数据不残留',()=>{
+  const a={key:'a',rate:22}, b={key:'b',rate:1}, c={key:'c',rate:8}
+  const first={time:1,revision:'old',rows:[a,b],remoteUnavailable:true}
+  const patch={time:2,revision:'new',base:'old',order:['c','a'],rows:[c]}
+  const next=mergeSessions(first,patch)
+  assert.deepEqual(next,{time:2,revision:'new',rows:[c,a]})
+  assert.equal(next.rows[1],a)
+  assert.deepEqual(first.rows,[a,b])
+  assert.equal(mergeSessions(next,first),first)
+  assert.throws(()=>mergeSessions(null,patch))
+  assert.throws(()=>mergeSessions(next,patch))
+  assert.throws(()=>mergeSessions(first,{...patch,order:['gone']}))
+})
+
+test('会话连续追加时只保留最近 30 批，补报后能完整替换旧趋势',()=>{
+  const recent=Array.from({length:30},(_,at)=>({at}))
+  const first={revision:'old',rows:[{key:'a',recent,device:'old'}]}
+  const patch={base:'old',revision:'new',order:['a'],rows:[{key:'a',keepRecent:29,recent:[{at:30}]}]}
+  const next=mergeSessions(first,patch)
+  assert.deepEqual(next.rows,[{key:'a',recent:[...recent.slice(1),{at:30}]}])
+  assert.equal(next.rows[0].recent[0],recent[1])
+  assert.equal(first.rows[0].recent[0].at,0)
+  const aged=mergeSessions(next,{...patch,base:'new',revision:'aged',rows:[{key:'a',keepRecent:30,recent:[],rate:0}]})
+  assert.deepEqual(aged.rows,[{...next.rows[0],rate:0}])
+  const corrected={key:'a',recent:[{at:30,status:'同名'}]}
+  assert.deepEqual(mergeSessions(aged,{...patch,base:'aged',rows:[corrected]}).rows,[corrected])
+})
+
+test('拒绝越界或缺少原始批次的增量，防止趋势错位',()=>{
+  const first={revision:'old',rows:[{key:'a',recent:[{at:1}]}]}
+  const patch={base:'old',revision:'new',order:['a']}
+  const update={key:'a',keepRecent:1,recent:[]}
+  for(const changes of [{key:'b'},{keepRecent:0},{keepRecent:2},{keepRecent:0.5},{recent:null},{recent:Array(30)}]){
+    const row={...update,...changes}
+    assert.throws(()=>mergeSessions(first,{...patch,order:[row.key],rows:[row]}))
+  }
+  assert.throws(()=>mergeSessions(first,{...patch,order:['a','a'],rows:[]}))
+})
 
 test('按项目、设备和标题搜索，收藏优先且不打乱同组相对位置',()=>{
   const rows=[{key:'a',name:'保留',project:'Paint'}, {key:'b',name:'Paint 设计'},
@@ -8,6 +65,21 @@ test('按项目、设备和标题搜索，收藏优先且不打乱同组相对�
   assert.deepEqual(findSessions(rows,' paint ',['c'],false).map(r=>r.key),['c','a','b'])
   assert.deepEqual(findSessions(rows,'',['c'],true),[rows[2]])
   assert.equal(rows[0].key,'a')
+})
+
+test('多关键词可以跨项目、任务、模型和设备匹配，设备筛选不混入同名任务',()=>{
+  const local={key:'l',name:'修复同步',project:'门店',requested:'Test-Pro',activity:'approval'}
+  const a={...local,key:'a',origin:'remote-control',device:'远程 A',minute_tokens:0}
+  const b={...a,key:'b',device:'远程 B',minute_tokens:null}
+  const rows=[local,a,b]
+  const search=(query,device)=>findSessions(rows,query,['b'],false,device).map(s=>s.key)
+  assert.deepEqual(search('  门店　同步   test-PRO '),['b','l','a'])
+  assert.deepEqual(search('远程 同步','local'),[])
+  assert.deepEqual(search('门店','remote'),['b','a'])
+  assert.deepEqual(search('同步','远程 A'),['a'])
+  assert.deepEqual(search('本机 待确认'),['l'])
+  assert.deepEqual(search('未计速'),['b'])
+  assert.doesNotMatch(emptyResults({device:'远程 A',query:''},[],'active').text,/收藏/)
 })
 
 test('没有证据时只陈述上次输出，不误判卡死或已完成',()=>{
@@ -18,7 +90,7 @@ test('没有证据时只陈述上次输出，不误判卡死或已完成',()=>{
   assert.match(taskDetail(unknown,90),/未计速/)
   assert.match(taskDetail(one,90,true),/重连/)
 })
-import { pickRows, refreshTable, labelState, recentRates, modelIssue, totalRate, formatSpeed, speedSummary, sshLabel, sshHint, remoteHint } from '../src/sessions.mjs'
+import { pickRows, refreshTable, labelState, recentRates, modelIssue, totalRate, formatSpeed, speedSummary, sshLabel, sshHint, remoteHint, remoteSpeedHelp } from '../src/sessions.mjs'
 
 const one = {key:'a', rate:22, at:3, finished:false, recent:[{batch:0},{batch:null},{batch:8}]}
 const two = {key:'b', rate:31, at:22, finished:false}
@@ -27,6 +99,34 @@ const directory = {key:'d', device:'远程 A', catalogOnly:true, rate:null, minu
 
 const remote={key:'r',device:'远程 1234',origin:'remote-control',rate:92,minute_tokens:5520,finished:false,at:20}
 const unknown={...remote,key:'u',rate:null,minute_tokens:null,finished:null,at:null}
+
+test('仅为已确认没有匹配 SSH 的未计速会话提供添加指引',()=>{
+  const ssh={state:'ready',known:2,enabled:1,online:1}
+  const row={...unknown,sshState:'local'}
+  assert.equal(remoteSpeedHelp(row,ssh).setup,true)
+  for(const changed of [one,directory,{...row,minute_tokens:0},remote,{...row,finished:true},{...row,unavailable:true}])
+    assert.equal(remoteSpeedHelp(changed,ssh),null)
+  assert.equal(remoteSpeedHelp(row,ssh,true),null)
+  assert.equal(remoteSpeedHelp(row,null),null)
+  assert.equal(remoteSpeedHelp(row,{...ssh,known:0}),null)
+  assert.equal(remoteSpeedHelp(unknown,ssh),null)
+  for(const state of ['starting','unavailable','storage'])
+    assert.equal(remoteSpeedHelp(row,{...ssh,state}).setup,false)
+})
+
+test('已连接但暂无计数、验证失败、日志缺失等状态只说明相应原因',()=>{
+  const ssh={state:'ready',known:1,enabled:1}
+  const help=sshState=>remoteSpeedHelp({...unknown,sshState},ssh)
+  for(const state of ['online','connecting','catchingUp','offline','partial','empty','missing','outside',
+    'invalid','unreadable','untrusted','unsupported']){
+    assert.equal(help(state).setup,false,state)
+    assert.ok(help(state).message,state)
+  }
+  assert.match(help('online').message,/60 秒/)
+  assert.match(help('untrusted').message,/公钥/)
+  assert.match(help('offline').message,/地址/)
+  assert.match(help('unsupported').message,/Python/)
+})
 
 test('目录落后时显示远程任务活动，缺少用量时解释未计速原因',()=>{
   const row={...unknown,activityAt:100,catalogAt:1,sshState:'local'}

@@ -1,17 +1,21 @@
 """Read-only, local Codex output monitor."""
 
 import json
+import math
 import os
 import re
 import sqlite3
 import time
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import datetime
 from pathlib import Path
+from typing import NamedTuple
 
 from desktop_capture import capture_directory
 from model_audit import Call, Reports
+from preview.usage_stream import RolloutFiles
 from pricing import cost_nano
 
 
@@ -40,9 +44,35 @@ def tail_start(stream, size, cutoff):
         samples += data.count(USAGE)
         if samples >= 2 or START in data:
             first = re.search(rb'\n\{"timestamp":"([^"]+)"', data)
-            if first and datetime.fromisoformat(first[1].decode()).timestamp() <= cutoff:
-                break
+            if first:
+                try:
+                    at = datetime.fromisoformat(first[1].decode()).timestamp()
+                except (ValueError, OverflowError, OSError):
+                    continue  # A damaged timestamp cannot establish the edge of the window.
+                if at <= cutoff:
+                    break
     return position
+
+
+def check_event_text(data):
+    # JSON accepts unpaired surrogates. Detect them before taking a response
+    # ID or changing turns, since neither SQLite nor the live view can use them.
+    if not isinstance(data,dict):
+        raise ValueError("invalid session payload")
+    for key in ("turn_id","response_id","model","effort"):
+        value = data.get(key)
+        if isinstance(value,str) and not value.isascii():
+            value.encode("utf-8")
+
+
+class LogVersion(NamedTuple):
+    identity: tuple
+    size: int
+    modified: int
+
+    @classmethod
+    def from_stat(cls, info):
+        return cls((info.st_dev, info.st_ino), info.st_size, info.st_mtime_ns)
 
 
 class Session:
@@ -56,7 +86,9 @@ class Session:
         self.reset()
 
     def reset(self):
+        self.version = None
         self.offset = 0
+        self.invalid_records = 0
         self.samples = deque()
         self.seen = deque(maxlen=128)
         self.calls = []
@@ -106,59 +138,80 @@ class Session:
             b"task_started", b"token_count", b"task_complete", b"turn_aborted", b"model_reroute"
         ):
             return
-        at = datetime.fromisoformat(timestamp.decode()).timestamp()
-        if event in (b"task_complete", b"turn_aborted"):
-            turn = json.loads(line)["payload"].get("turn_id") or self.turn
+        try:
+            at = datetime.fromisoformat(timestamp.decode()).timestamp()
+        except OSError as exc:
+            raise ValueError("timestamp outside system range") from exc
+        data = json.loads(line)["payload"]
+        check_event_text(data)
+        self.feed_payload(at,kind.decode("ascii"),data)
+
+    def feed_payload(self, at, kind, data):
+        """Apply a decoded counter, turn context or task event from either reader."""
+        event = data.get("type") if kind=="event_msg" else None
+        if data.get("turn_id") is not None and not isinstance(data["turn_id"], str):
+            raise ValueError("invalid turn identifier")
+        if event in ("task_complete", "turn_aborted"):
+            turn = data.get("turn_id") or self.turn
             self.completions[turn] = at
             if not self.turn or turn==self.turn:
                 self.finished = True
-                self.outcome = "complete" if event==b"task_complete" else "aborted"
+                self.outcome = "complete" if event=="task_complete" else "aborted"
                 self.activities.clear()
             return
-        data = json.loads(line)["payload"]
-        if kind == b"turn_context":
+        if kind == "turn_context":
+            if not all(isinstance(data.get(k) or "", str) for k in ("model", "effort")):
+                raise ValueError("invalid turn context")
             if data.get("turn_id") != self.turn:
                 self.begin_turn(data.get("turn_id"), None)
             self.selected = data.get("model") or ""
             self.effort = data.get("effort") or ""
             return
-        if event == b"model_reroute":
+        if event == "model_reroute":
             turn = data.get("turn_id") or self.turn
-            if turn and data.get("to_model"):
+            if turn and isinstance(data.get("to_model"), str) and data["to_model"]:
                 self.reroutes.setdefault(turn, set()).add(data["to_model"])
             return
-        if event == b"task_started":
+        if event == "task_started":
             self.begin_turn(data.get("turn_id"), at)
             return
-        if event == b"token_count":
+        if event == "token_count":
             if self.observe_limits and data.get("rate_limits"):
                 self.observe_limits(at, data["rate_limits"])
             if data.get("info"):
                 self.mark_token_count(at)
             return
-        if data.get("thread_id") != self.thread:
+        if kind!="token_usage_record" or data.get("thread_id") != self.thread:
             return
+        # Validate first. A rejected line must not start a turn, consume an ID,
+        # or prevent a later complete copy of the response from being counted.
+        usage = data["usage"]
+        count = usage["output_tokens"]
+        total = data["turn_token_usage"]["output_tokens"]
+        if (type(count) is not int or not 0 <= count < 2**53 or
+                (total is not None and (type(total) is not int or not 0 <= total < 2**53)) or
+                not all(isinstance(data.get(k) or "", str) for k in ("response_id", "model"))):
+            raise ValueError("invalid output record")
         response = data.get("response_id") or (at, data.get("turn_id"))
         if response in self.seen:
             return
         self.seen.append(response)
         if data.get("turn_id") != self.turn:
             self.begin_turn(data.get("turn_id"), None)
-        usage = data["usage"]
-        count = usage["output_tokens"]
         if count:
             self.last_output = max(self.last_output or 0,at)
         self.activities.clear()
-        self.total = data["turn_token_usage"]["output_tokens"]
+        self.total = total
         self.batch_rate = None
         if self.ready_at is not None and at > self.ready_at:
             self.batch_rate = count / (at - self.ready_at)
         self.last = self.ready_at = at
-        self.samples.append((at, count))
         self.latest = Call(at, self.turn, data.get("response_id") or "", self.selected,
                            data.get("model") or "", self.effort, count, self.batch_rate,
                            usage.get("input_tokens"), usage.get("cached_input_tokens"),
                            usage.get("cache_write_input_tokens", 0))
+        # The chart keeps just 30 calls. Keep every batch in the measured minute.
+        self.samples.append(self.latest)
         self.calls.append(self.latest)
         self.turn_output += count
         fee = cost_nano(self.latest)
@@ -167,24 +220,42 @@ class Session:
         else:
             self.turn_nano = (self.turn_nano or 0) + fee
 
-    def minute_tokens(self, now):
+    def minute_calls(self, now):
         cutoff = now - 60
-        while self.samples and self.samples[0][0] <= cutoff:
+        while self.samples and self.samples[0].at <= cutoff:
             self.samples.popleft()
         # Logs can arrive out of order or during refresh. Keep newer samples for the next snapshot.
-        return sum(count for at, count in self.samples if cutoff < at <= now)
+        return (call for call in self.samples if cutoff < call.at <= now)
+
+    def minute_tokens(self, now):
+        return sum(call.output for call in self.minute_calls(now))
 
     def minute_rate(self, now):
         return self.minute_tokens(now) / 60
 
-    def read(self, path, now=None, *, full=False):
-        self.path = path
-        size = path.stat().st_size
-        if size == self.offset:
+    def replaced(self, path, version):
+        if self.path is not None and self.path != path:
+            return True
+        old = self.version
+        return old is not None and (old.identity != version.identity or version.size < old.size
+            or (version.size == old.size and version.modified != old.modified))
+
+    def read(self, path, now=None, *, full=False, version=None):
+        if version is None:
+            version = LogVersion.from_stat(path.stat())
+        if self.path == path and self.version == version:
             return
-        if size < self.offset:
+        if self.replaced(path, version):
             self.reset()
+        self.path = path
+        size = version.size
+        if size == self.offset:
+            self.version = version
+            return
         with path.open("rb") as stream:
+            opened = os.fstat(stream.fileno())
+            if (opened.st_dev, opened.st_ino) != version.identity or opened.st_size < size:
+                raise OSError("session log changed before opening")
             if not self.offset and not full:
                 position = tail_start(stream, size, (now if now is not None else time.time()) - 60)
                 if position:
@@ -196,8 +267,30 @@ class Session:
                 line = stream.readline()
                 if not line.endswith(b"\n"):
                     break  # The writer has not finished this record.
-                self.feed(line)
+                try:
+                    self.feed(line)
+                except (ValueError, KeyError, TypeError, OverflowError, RecursionError):
+                    # Only a newline-terminated record can be skipped permanently.
+                    self.invalid_records += 1
                 self.offset += len(line)
+        # The observed size includes any unfinished line. Keep the read offset
+        # at its start but do not keep opening it until the file changes.
+        self.version = version
+
+
+def read_changed(pending, now):
+    """Only the live monitor schedules independent, changed files together."""
+    def read_one(entry):
+        session,log,version = entry
+        try:
+            session.read(log,now,version=version)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            return session.thread, type(exc).__name__
+
+    if len(pending) < 2:
+        return [read_one(entry) for entry in pending]
+    with ThreadPoolExecutor(max_workers=8,thread_name_prefix="live-log") as pool:
+        return list(pool.map(read_one,pending))
 
 
 class Monitor:
@@ -214,7 +307,7 @@ class Monitor:
             provider = "model_provider" if "model_provider" in columns else "NULL"
             project = "cwd" if "cwd" in columns else "NULL"
             rows = conn.execute(
-                f"SELECT id, name, model, rollout_path, {provider}, {project} FROM threads "
+                f"SELECT id, name, model, rollout_path, {provider}, {project}, updated_at FROM threads "
                 "WHERE archived=0 AND updated_at>=? ORDER BY updated_at DESC, id DESC",
                 (int(now - 3600 * hours),)
             ).fetchall()
@@ -223,7 +316,7 @@ class Monitor:
         if evidence:
             try:
                 self.reports.update(self.home / "logs_2.sqlite")
-            except sqlite3.Error as exc:
+            except (sqlite3.Error, OSError) as exc:
                 errors.append(f"模型日志 {type(exc).__name__}")
         try:
             if evidence:
@@ -232,21 +325,61 @@ class Monitor:
                 self.reports.check_active(self.capture_dir, now)
         except (OSError, ValueError, TypeError, AttributeError) as exc:
             errors.append(f"采集文件 {type(exc).__name__}")
-        for thread, name, model, path, provider, cwd in rows:
-            log = Path(path.removeprefix("\\\\?\\"))
-            if not log.is_relative_to(self.home / "sessions") or log.suffix != ".jsonl":
+        root = self.home / "sessions"
+        files = RolloutFiles(root)
+        projects = {}
+        pending = []
+        for thread, name, model, path, provider, cwd, updated in rows:
+            # One writer per Session, even if the index contains duplicate IDs.
+            if not isinstance(thread,str) or not thread or thread in sessions:
+                errors.append("会话索引缺少编号或编号重复")
                 continue
-            session = self.sessions.get(thread) or Session(thread)
+            if not isinstance(updated,(int,float)) or not math.isfinite(updated):
+                errors.append("会话更新时间无效")
+                continue
+            if not isinstance(path, str) or not path:
+                errors.append("会话索引缺少日志路径")
+                continue
+            session = self.sessions.get(thread)
+            raw = path.removeprefix("\\\\?\\")
+            if session and str(session.path)==raw:
+                log = session.path
+            else:
+                log = Path(raw)
+                if log.suffix != ".jsonl":
+                    continue
+                try:
+                    relative = log.relative_to(root)
+                except ValueError:
+                    continue  # Logs from another machine are not local counters.
+                if ".." in relative.parts:
+                    errors.append("会话日志路径超出目录")
+                    continue
             try:
-                session.read(log, now)
-            except (OSError, ValueError, KeyError, TypeError) as exc:
+                log, info = files.inspect(log,archives=False)
+                version = LogVersion.from_stat(info)
+            except (OSError, ValueError) as exc:
                 errors.append(f"{thread[:8]}  {type(exc).__name__}")
                 continue
-            session.name = name or thread[:8]
-            session.model = model or "—"
-            session.provider = provider or "—"
-            session.project = Path(cwd).name if isinstance(cwd,str) else ""
+            session = session or Session(thread)
+            if session.path != log or session.version != version:
+                pending.append((session,log,version))
+            session.name = name if isinstance(name,str) and name else thread[:8]
+            session.indexed_at = updated
+            session.model = model if isinstance(model,str) and model else "—"
+            session.provider = provider if isinstance(provider,str) and provider else "—"
+            if isinstance(cwd,str) and cwd not in projects:
+                projects[cwd] = Path(cwd).name
+            session.project = projects.get(cwd,"")
             sessions[thread] = session
+        for failure in read_changed(pending,now):
+            if failure:
+                thread, reason = failure
+                errors.append(f"{thread[:8]}  {reason}")
+                del sessions[thread]
+        for thread,session in sessions.items():
+            if session.invalid_records:
+                errors.append(f"{thread[:8]}  跳过 {session.invalid_records} 条损坏记录")
         self.sessions = sessions
         return errors
 

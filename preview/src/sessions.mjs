@@ -10,11 +10,54 @@ const measurable = row => isRemote(row)?Number.isSafeInteger(row.minute_tokens)&
 export const pickRows = (rows, range) => rows.filter(s=>visible(s)&&(range!=='active'||!s.finished))
 export const sessionLabel = s => isRemote(s)?s.device+' · '+s.name:s?.name
 
+export function peakModelText(model,compact=false) {
+  if(!model)return '未记录模型'
+  const {name,source}=model
+  if(source==='conflict')return '回包模型有冲突'
+  if(source==='mixed'||source==='partial'){
+    const label=source==='mixed'?'多模型':'部分模型未知'
+    return compact||!name?label:label+' · '+name
+  }
+  if(!name)return '模型未知'
+  if(source==='reported')return compact?name:name+'（回包）'
+  if(source==='requested')return name+'（请求）'
+  if(source==='selected')return name+'（选用）'
+  return '模型未知'
+}
+
 const sshStates = {
   local:'仅读本机', connecting:'连接中', online:'已连接', catchingUp:'正在补读', partial:'部分可读',
   empty:'暂无可读记录', offline:'暂时离线', untrusted:'未通过验证', unsupported:'采集器不可用',
   storage:'缓存不可写', unavailable:'连接信息不可读', starting:'检查中', missing:'远程日志缺失',
   outside:'远程日志路径不匹配', unreadable:'远程日志不可读', invalid:'部分记录无法解析'
+}
+
+const speedAdvice = {
+  local:'本机能看到这条会话，但近 60 秒没收到输出计数。可通过 SSH 读取远程用量。',
+  online:'最近 60 秒没有收到输出计数。下次收到时会自动计速，无需重新连接。',
+  connecting:'正在连接远程电脑。连接成功并读到最近 60 秒的输出后，会自动计速。',
+  catchingUp:'正在补读远程记录。读到最近 60 秒的输出后，会自动计速。',
+  offline:'请确认远程电脑已开机、网络可用，并在 Codex 中检查现有 SSH 连接的地址和端口。',
+  untrusted:'请在 Codex 中检查主机身份和公钥登录。确认主机密钥无误后再连接。',
+  unsupported:'请检查远程电脑能否运行 Python 3.9 或更高版本，以及当前用户能否读取 Codex 日志。',
+  storage:'请检查本机的剩余空间和同步目录的写入权限。',
+  unavailable:'暂时读不到 Codex 的连接信息。侦探姬会自动重试。',
+  starting:'正在检查 Codex 的连接信息，请稍候。',
+  partial:'部分记录无法读取。请检查远程电脑上的会话日志和读取权限。',
+  empty:'尚未读到远程记录。请确认 SSH 登录的用户与运行 Codex 的用户一致。',
+  missing:'找不到这条会话的日志。请确认远程电脑上仍保留该会话的记录。',
+  outside:'会话日志不在可读取的目录中。请检查远程电脑上的 Codex 数据目录。',
+  unreadable:'请确认 SSH 登录的用户有权读取这条会话的日志。',
+  invalid:'有些用量记录无法解析。读到新的有效输出后，会自动计速。',
+}
+
+export function remoteSpeedHelp(row,ssh,stale=false) {
+  if(stale||!ssh||!isRemote(row)||row.finished||row.unavailable||row.minute_tokens!=null) return null
+  // A failed catalog check can temporarily mark every thread as local.
+  const state=ssh.state==='ready'?row.sshState:ssh.state
+  if(!Object.hasOwn(speedAdvice,state)||(state==='local'&&!(ssh.known>0))) return null
+  const setup=state==='local'
+  return {setup,label:setup?'未匹配 SSH':sshStates[state],message:speedAdvice[state]}
 }
 
 export function sshLabel(ssh) {
@@ -37,12 +80,12 @@ export function remoteTime(row) {
   return row.activityAt?'任务活动 '+clock(row.activityAt):'目录更新于 '+clock(row.catalogAt)
 }
 
-export function remoteHint(row) {
+export function remoteHint(row,helpLabel) {
   if (!isRemote(row)) return ''
   const source = sshStates[row.sshState] || sshStates.local
   const timing = row.counterSource==='token_count'?'按用量通知的记录时间计速，通知可能晚于实际输出。':'按近 60 秒实测输出计速。'
   if(row.minute_tokens!=null) return source+' · '+timing
-  const reason=row.sshState==='local'?'未匹配可用的 SSH 采集连接，仅读本机记录':source
+  const reason=helpLabel||(row.sshState==='local'?'未匹配可用的 SSH 采集连接，仅读本机记录':source)
   return reason+' · 近 60 秒暂无输出计数，未计入合计。'+remoteTime(row)
 }
 
@@ -102,11 +145,28 @@ export function taskDetail(s,now,stale=false) {
   return now-at>=60 ? ago+'无新输出' : ago+'前有输出'
 }
 
-export function findSessions(rows,query,pins,onlyPins) {
-  const text=query.trim().toLowerCase()
+export function matchesSearch(query) {
+  const terms=query.toLowerCase().match(/\S+/g)
+  if(!terms) return ()=>true
+  return (...fields)=>{
+    const text=fields.join('\n').toLowerCase()
+    return terms.every(term=>text.includes(term))
+  }
+}
+
+export function findSessions(rows,query,pins,onlyPins,device='') {
+  if(!query.trim()&&!onlyPins&&!device&&!pins.length) return rows
+  const matches=matchesSearch(query)
   const favorites=new Set(pins)
-  const visible=rows.filter(s=>(!onlyPins||favorites.has(s.key))&&
-    (!text||[s.name,s.project,s.device].some(value=>value?.toLowerCase().includes(text))))
+  const visible=rows.filter(s=>{
+    if(onlyPins&&!favorites.has(s.key)) return false
+    const remote=isRemote(s)
+    if(device==='local'&&remote || device==='remote'&&!remote) return false
+    if(device&&device!=='local'&&device!=='remote'&&(!remote||s.device!==device)) return false
+    const state=s.finished||s.activity||remote&&!measurable(s)?labelState(s,s.at):''
+    return matches(s.name,s.project,s.device,remote?'远程':'本机',s.model,s.requested,s.reported,state)
+  })
+  if(!favorites.size||onlyPins) return visible
   return visible.sort((a,b)=>Number(favorites.has(b.key))-Number(favorites.has(a.key)))
 }
 
@@ -122,10 +182,11 @@ export function displayedTask(rows,allRows,selected,watch){
   return rows.find(s=>s.key===selected?.key)??rows[0]??null
 }
 
-export function emptyResults({onlyPins,query},pins,range){
+export function emptyResults({onlyPins,query,device},pins,range){
   if(onlyPins&&!pins.length) return {text:'还没有收藏。点会话左侧的星标即可收藏。',expand:false}
   const what=onlyPins?'收藏的会话':'会话'
   const text=query.trim()?'未找到匹配「'+query.trim()+'」的'+what:
+    device?'所选设备在此范围内没有'+what:
     range==='active'?'当前没有进行中的收藏任务':'这段时间没有找到收藏的会话'
   return {text,expand:range!=='24'}
 }
@@ -149,8 +210,10 @@ export function refreshTable(incoming, previous, key) {
 }
 
 export const formatSpeed = n => Number.isFinite(n) ? n.toFixed(1) : '—'
-export const count = n => n==null ? '—' : n.toLocaleString('zh-CN')
-export const clock = t => t==null ? '—' : new Date(t*1000).toLocaleTimeString('zh-CN', {hour12:false})
+const numbers=new Intl.NumberFormat('zh-CN')
+const times=new Intl.DateTimeFormat('zh-CN',{hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false})
+export const count = n => n==null ? '—' : numbers.format(n)
+export const clock = t => t==null ? '—' : times.format(t*1000)
 
 // Only file previews and the design sandbox use these fixed, non-personal examples.
 export function demoData(range,showRemote=false) {

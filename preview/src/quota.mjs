@@ -6,11 +6,14 @@ export const rates=new Map(Object.entries(catalog.models))
 export const weeklyTokens=row=>Number.isFinite(row.inputs)&&row.accounted===row.count
   ?row.inputs+row.tokens:null
 
+const dollars=new Map([2,4,6].map(digits=>[digits,
+  new Intl.NumberFormat('en-US',{minimumFractionDigits:2,maximumFractionDigits:digits})]))
+
 export function formatUSD(value, compact=false) {
   if(!Number.isFinite(value)) return '—'
   if(value>0 && value<.000001) return '< $0.000001'
   const digits=value<.01?6:value<1&&!compact?4:2
-  return '$'+value.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:digits})
+  return '$'+dollars.get(digits).format(value)
 }
 
 export function priceHint(row) {

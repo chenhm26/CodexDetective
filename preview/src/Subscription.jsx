@@ -27,6 +27,7 @@ function DailyChart({current,days}) {
   const reading=rows[index]
   const describe=d=>d.day+' · '+count(d.count)+' 批 · '+tokenLabel(d)+' tokens · '+
     (d.priced<d.count&&d.usd!=null?'≥ ':'')+formatUSD(d.usd)
+  const readingText=reading?.count?describe(reading):reading?reading.day+' · 暂无记录':'本期暂无记录'
   function move(e) {
     const steps={ArrowLeft:-1,ArrowRight:1,Home:-rows.length,End:rows.length}
     if(!(e.key in steps)) return
@@ -39,11 +40,10 @@ function DailyChart({current,days}) {
       <Segments label="每日用量指标" value={money} onChange={setMoney}
         options={[[false,'Tokens'],[true,'API 等值']]}/>
     </div>
-    <div className="reading-day">{reading?.count?describe(reading):
-      reading?reading.day+' · 暂无记录':'本期暂无记录'}</div>
+    <div className="reading-day">{readingText}</div>
     <div className="day-bars" role="slider" aria-label="逐日查看用量" tabIndex={0}
       aria-valuemin={1} aria-valuemax={rows.length} aria-valuenow={Math.max(1,index+1)}
-      aria-valuetext={reading?.count?describe(reading):'暂无记录'} onKeyDown={move}
+      aria-valuetext={readingText} onKeyDown={move}
       onPointerLeave={e=>{if(e.pointerType==='mouse') setSelected(null)}} onBlur={()=>setSelected(null)}>
       {rows.map((d,i)=><div key={d.day} data-active={i===index}
         onPointerEnter={()=>setSelected(i)} onClick={()=>setSelected(i)}>
@@ -85,7 +85,7 @@ function MonthlyUsage({data}) {
         <thead><tr>{['统计周期','批次','输入 tokens','缓存读取','输出 tokens','总 tokens','标准积分等值','API 等值 USD']
           .map(label=><th key={label}>{label}</th>)}</tr></thead>
         <tbody>{items.map(row=><tr key={row.start} className={row.active?'current-month':''}>
-          <td title={dates(row)}>{row.start} 至 {lastDay(row.end).slice(5)}
+          <td title={dates(row)}><time>{row.start}</time> 至 <time>{lastDay(row.end)}</time>
             <span className={row.active?'good':'cycle-state'}>{row.active?'进行中':'已结束'}{row.partial?' · 部分记录':''}</span></td>
           <td data-label="批次">{count(row.count)}</td>
           <td data-label="输入">{row.accounted<row.count&&row.inputs!=null?'≥ ':''}{count(row.inputs)}</td>
@@ -98,6 +98,22 @@ function MonthlyUsage({data}) {
         </tr>)}</tbody>
       </table>}
     <p className="quota-hint">汇总已读取的设备用量，可能涉及多个账号。输入已含缓存，≥ 表示已知下限。API 等值与标准积分按请求模型估算，仅供对比。起算日只影响本机分组，遇到短月取当月最后一天。</p>
+  </div>
+}
+
+function DeviceSummary({sync}){
+  if(!sync?.enabled)return null
+  const remaining=used=>Number((100-used).toFixed(2))+'%'
+  const label={offline:sync.checked?'同步中断，保留上次结果':'暂时无法同步',connecting:'正在等待同步',
+    waiting:'等待本机额度回报',account:'账号已变化，已暂停'}[sync.state]
+  return <div className="quota-hint">
+    <b>多设备同步</b>　{label||'更新于 '+clock(sync.checked)}
+    {sync.devices>0&&<div>同一时区的 {sync.devices} 台设备 · 今日 {count(sync.batches)} 批 · 输出 {count(sync.output)} Token</div>}
+    {sync.at&&<div>其他设备的较新回报（{clock(sync.at)}）
+      {sync.short!=null&&' · 5 小时剩余 '+remaining(sync.short)}
+      {sync.weekly!=null&&' · 本周剩余 '+remaining(sync.weekly)}
+      {sync.balance!=null&&' · '+sync.balance+' 积分'}</div>}
+    {sync.devices>0&&<small>仅合计各设备已核实的本机记录。套餐仪表和换算仍按本机回报。</small>}
   </div>
 }
 
@@ -117,8 +133,10 @@ export function Subscription({live,tools,billingDay,setBillingDay,onState,back,r
   const ready=data?.ready
   const report=projection?data?.quota?.report:data?.report
   const now=live?Date.now()/1000:report?.at
-  const timeline=ready&&(!live||resets)&&<ResetTimeline feed={resets} {...{report,live,now}}
-    stale={failed||live&&now-report?.at>900}/>
+  const timeline=ready&&(!live||resets)&&<>
+    <DeviceSummary sync={resets?.deviceSync}/>
+    <ResetTimeline feed={resets} {...{report,live,now}} stale={failed||live&&now-report?.at>900}/>
+  </>
   const anchor=billingDay??data?.anchor??previous?.anchor??1
   const reset=()=>setPager({page:1,size:pager.size})
   function changeAnchor(event) {

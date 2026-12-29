@@ -9,6 +9,9 @@ import pefile
 
 
 def verify(folder):
+    for name in ("activity-id.txt", "device-sync.key", "device-sync-id.key"):
+        if any(folder.rglob(name)):
+            raise ValueError(f"Local {name} must not ship in the desktop app")
     exe = folder / "CodexDetective.exe"
     internal = folder / "_internal"
     sdk = internal / "webview2"
@@ -16,9 +19,9 @@ def verify(folder):
     html = page.read_bytes()
     module = page.with_name("desktop.js.gz").read_bytes() if b'src="./desktop.js"' in html else b""
     source = html+gzip.decompress(module) if module else html
-    if b"data:image/png;base64," in source or len(html)+len(module)>500_000:
+    if b"data:image/png;base64," in source or b"data:image/webp;base64," in source or len(html)+len(module)>500_000:
         raise ValueError("Desktop startup page must load artwork separately")
-    for name in ("monitor.png","dragon.png","detective.png"):
+    for name in ("monitor.png","dragon.png","detective.png","lens-frame.webp","lens-expressions.webp"):
         if name.encode() not in source or not (internal/"preview/public"/name).is_file():
             raise ValueError(f"Missing desktop artwork: {name}")
     # pricing.py reads the catalog on import, before the GUI can handle errors.

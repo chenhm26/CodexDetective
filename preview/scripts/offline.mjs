@@ -15,11 +15,12 @@ let script=read(js)
 // The desktop requests the artwork separately after the first render.
 writeFileSync(new URL('desktop.html',out),page(template,script))
 let html=template
-for (const name of ['monitor.png','dragon.png','detective.png']) {
+for (const name of ['monitor.png','dragon.png','detective.png','lens-frame.webp','lens-expressions.webp']) {
   const path='./'+name
   if (!script.includes(path)) throw new Error('找不到动画素材 '+name)
-  const data=readFileSync(new URL(name,root)).toString('base64')
-  if(name==='detective.png') html=html.replace('/detective.png','data:image/png;base64,'+data)
-  script=script.replaceAll(path,'data:image/png;base64,'+data)
+  const mime=name.endsWith('.webp')?'image/webp':'image/png'
+  const data='data:'+mime+';base64,'+readFileSync(new URL(name,root)).toString('base64')
+  if(name==='detective.png') html=html.replace('/detective.png',data)
+  script=script.replaceAll(path,data)
 }
 writeFileSync(new URL('白发龙娘-调速预览.html',out),page(html,script))

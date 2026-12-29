@@ -5,7 +5,7 @@
 本项目提供这些文件，供运行、构建和测试侦探姬使用。公开发布衍生应用时，请替换品牌名称和相应素材，或事先取得单独授权。
 
 - `assets/detective.png` 和 `assets/detective.ico` 是桌面应用图标。
-- `preview/public/` 中的 PNG 是界面图标和角色图集。
+- `preview/public/` 中的 PNG 和 WebP 包含界面图标、放大镜和角色图集。
 - `docs/product/` 中的图片用于展示操作界面。
 
 第三方组件和图标沿用各自的许可。发行包中的 `ThirdPartyNotices.txt` 收录相关声明。

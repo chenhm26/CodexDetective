@@ -6,27 +6,52 @@ import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from http.client import HTTPException
 from urllib.error import HTTPError
+from uuid import uuid4
 
 from codex_speed import Session
-from details import COLUMNS, export_csv, history_row, is_difference
+from details import RecordSnapshot, export_csv
 from desktop_capture import DesktopAliasUnavailable, capture_target, desktop_running, launch_desktop
 from model_audit import MODEL, Reports
 from preview.history import digest
 from probe import run_probe
 from updates import NoPackage, packaged_channel
 from monitor_settings import NOTICES, valid_preferences
-from window_frame import COMMANDS, RESIZE_HITS
+from window_frame import COMMANDS, RESIZE_HITS, valid_lens_mask
+
+UPDATE_INTERVAL = 60 * 60
+SSH_SETTINGS = "codex://settings/connections/ssh"
 
 
 def allowed_external(url):
-    return url in ("https://learn.chatgpt.com/docs/pricing", "https://developers.openai.com/api/docs/pricing/")
+    # Only the settings page. Host names and commands must never come from a session.
+    return url in ("https://learn.chatgpt.com/docs/pricing", "https://developers.openai.com/api/docs/pricing/",
+                   SSH_SETTINGS)
+
+
+def open_external(url, opener, send):
+    if not allowed_external(url):
+        return
+    try:
+        # Windows returns None on success. NSWorkspace reports a boolean.
+        opened = opener(url)
+    except OSError:
+        opened = False
+    if opened is False:
+        send({"sshSettingsUnavailable": True} if url == SSH_SETTINGS else
+             {"monitorError": "无法打开链接，请检查默认浏览器。"})
 
 
 FIELDS = {
     **{name: set() for name in COMMANDS},
     "window.resize": {"edge"},
+    "window.outline": {"mask"},
     "window.choose": {"choice", "value"},
+    "window.rules.inspect": set(),
+    "window.rules.apply": {"confirm", "revision"},
+    "window.rules.undo": {"confirm", "revision"},
     "preferences": {"value"},
+    "sync.control": {"op","code"},
+    "peaks.control": {"op"},
     "notice": {"kind"},
     "pin": {"enabled"},
     "compact": {"enabled"},
@@ -35,9 +60,11 @@ FIELDS = {
     "update.save": set(),
     "update.zip": set(),
     "update.dmg": set(),
+    "update.deb": set(),
     "capture.start": {"confirm"},
     "capture.cancel": set(),
     "records": {"key"},
+    "records.close": {"key", "snapshot"},
     "import": set(),
     "export": {"key", "differences"},
     "probe": {"key", "model", "confirm"},
@@ -55,11 +82,31 @@ def parse_request(url, source, payload):
     if not isinstance(data, dict) or type(data.get("id")) is not int or not 0 < data["id"] < 2**53:
         return None
     action = data.get("action")
-    if not isinstance(action, str) or action not in FIELDS or set(data) != FIELDS[action] | {"id", "action"}:
+    if not isinstance(action, str) or action not in FIELDS:
         return None
+    fields = FIELDS[action]
+    # Keep the original key-only request for older embedded pages.
+    if action == "records" and "page" in data:
+        fields = fields | {"page", "differences", "snapshot"}
+        if type(data["page"]) is not int or not 1 <= data["page"] < 2**53:
+            return None
+    elif action == "export" and "snapshot" in data:
+        fields = fields | {"snapshot"}
+    if set(data) != fields | {"id", "action"}:
+        return None
+    if "snapshot" in data:
+        token = data["snapshot"]
+        opening = action == "records" and data["page"] == 1 and token is None
+        if not opening and (not isinstance(token, str) or not re.fullmatch("[a-f0-9]{32}", token)):
+            return None
     if "confirm" in data and data["confirm"] is not True:
         return None
+    if "revision" in data and (not isinstance(data["revision"], str)
+                               or not re.fullmatch("[a-f0-9]{64}", data["revision"])):
+        return None
     if action == "window.resize" and (not isinstance(data["edge"], str) or data["edge"] not in RESIZE_HITS):
+        return None
+    if action == "window.outline" and not valid_lens_mask(data["mask"]):
         return None
     if action == "window.choose":
         choice, value = data["choice"], data["value"]
@@ -69,7 +116,19 @@ def parse_request(url, source, payload):
             return None
     if action == "preferences" and not valid_preferences(data["value"]):
         return None
-    if action == "notice" and (not isinstance(data["kind"], str) or data["kind"] not in NOTICES):
+    if action == "peaks.control" and data["op"] not in ("status", "refresh", "join", "joinAll", "leave"):
+        return None
+    if action == "sync.control":
+        if data["op"] not in ("create","join","show","off","refresh") or not isinstance(data["code"],str):
+            return None
+        if data["op"]=="join":
+            if not re.fullmatch(r"[A-Za-z0-9_-]{40}",data["code"]):
+                return None
+        elif data["code"]:
+            return None
+    # Only the native update channel may trigger a release notification.
+    if action == "notice" and (not isinstance(data["kind"], str) or data["kind"] not in NOTICES
+                               or data["kind"] == "update"):
         return None
     if action == "billing.day" and (type(data["day"]) is not int or not 1<=data["day"]<=31):
         return None
@@ -147,7 +206,9 @@ class SessionTools:
     def __init__(self, server):
         self.server = server
         self.key = None
-        self.rows = []
+        self.snapshot = None
+        self.source = None
+        self.version = None
 
     def session(self, key):
         with self.server.lock:
@@ -156,43 +217,77 @@ class SessionTools:
                     return s
         raise ActionError("会话已移出监控列表，请重新选择。")
 
-    def records(self, key):
+    def saved_records(self, key, snapshot):
+        if self.snapshot is None or key != self.key or snapshot != self.version:
+            raise ActionError("原始明细已变更，请刷新明细。")
+        return self.snapshot
+
+    def close_records(self, key, snapshot):
+        if key != self.key or snapshot != self.version:
+            return False
+        self.key = self.source = self.snapshot = self.version = None
+        return True
+
+    def records(self, key, *, page=None, differences=False, snapshot=None):
+        if snapshot is not None:
+            saved = self.saved_records(key, snapshot)
+            return dict(saved.view(page, differences), key=key, snapshot=snapshot)
         entry = self.session(key)
         monitor = self.server.monitor
         path = entry.path.resolve()
         if path.suffix != ".jsonl" or not path.is_relative_to((monitor.home / "sessions").resolve()):
             raise ActionError("会话日志路径无效。")
-        source = Session(entry.thread)
+        source = self.source
+        if source is None or source.thread != entry.thread or source.path != path:
+            source = Session(entry.thread)
+        # A failed append may have advanced the parser. Retry from a fresh
+        # reader, keeping the last successful immutable snapshot usable.
+        self.source = None
         source.read(path, full=True)
+        source.samples.clear()  # Only the live monitor needs a rolling minute.
+        # For a short log, prepare lookups outside the lock instead of copying
+        # a much larger capture index. The locked lookup uses the latest reader.
+        receipts = None
+        if len(monitor.reports.captured) > len(source.calls):
+            receipts = {c.response: digest(c.response) for c in source.calls if c.response}
+        # Freeze the immutable evidence before releasing the live monitor.
+        # Comparing a long log and formatting pages must not block sampling.
         with self.server.lock:
-            rows = [history_row(c, source, monitor.reports) for c in reversed(source.calls)]
-        fields = [column[0] for column in COLUMNS]
-        self.key, self.rows = key, rows
-        return {"provider": entry.provider, "key": key, "rows": [
-            dict(zip(fields, row), difference=is_difference(row)) for row in rows
-        ]}
+            reports = monitor.reports.copy_for_records(source, receipts)
+        saved = RecordSnapshot(source, reports, entry.provider, receipts)
+        result = saved.view(page, differences)
+        self.key, self.snapshot = key, saved
+        self.version = uuid4().hex if page is not None else None
+        result["key"] = key
+        if page is not None:
+            self.source = source
+            result["snapshot"] = self.version
+        return result
 
     def import_file(self, path):
         reports = Reports()
         count = reports.import_text(path.read_text(encoding="utf-8-sig"))
         if count:
             with self.server.lock:
-                for rid, fields in reports.by_id.items():
-                    self.server.monitor.reports.by_id[rid].update(fields)
+                self.server.monitor.reports.merge_imports(reports)
                 self.server.cache.clear()
         return count
 
-    def export_file(self, key, differences, path):
-        if self.key != key or path.suffix.lower() != ".csv":
+    def export_file(self, key, differences, path, snapshot=None):
+        if path.suffix.lower() != ".csv":
             raise ActionError("请重新打开原始明细并选择 CSV 文件。")
-        rows = [r for r in self.rows if is_difference(r)] if differences else self.rows
-        export_csv(path, rows)
-        return len(rows)
+        saved = self.saved_records(key, snapshot)
+        indices = saved.indices(differences)
+        export_csv(path, saved.rows(indices))
+        return len(indices)
 
     def probe(self, key, model):
         if not MODEL.fullmatch(model) or self.session(key).model != model:
             raise ActionError("会话模型已变更，请重新确认。")
-        return run_probe(model)
+        try:
+            return run_probe(model)
+        except FileNotFoundError as exc:
+            raise ActionError("找不到 Codex 命令行程序，请检查安装和启动环境。") from exc
 
 
 class DesktopActions:
@@ -209,9 +304,45 @@ class DesktopActions:
         self.job = None
         self.last_phase = None
         self.channel = packaged_channel()
+        self.auto_check = auto_check
+        self.next_update_check = 0
+        self.manual_check = False
         self.check = self.worker.submit(self.channel.check) if auto_check and self.channel.feed else None
-        self.saving = False
+        self.update_version = None
+        self.pending_update = None
+        self.saved_update = None
+        self.saving = None
         self.progress = None
+
+    def set_auto_check(self, enabled):
+        if enabled != self.auto_check:
+            self.auto_check = enabled
+            self.next_update_check = 0
+            self.pending_update = None
+
+    def poll_updates(self, now):
+        # Use the native window's monotonic clock, including when the WebView is hidden.
+        if not self.check:
+            if self.auto_check and self.channel.feed and not self.saving and now >= self.next_update_check:
+                self.pending_update = None
+                self.check = self.worker.submit(self.channel.check)
+                self.send({"update":{"state":"checking"}})
+            return
+        if not self.check.done():
+            return
+        status = self.update_status()
+        self.check = None
+        self.next_update_check = now + UPDATE_INTERVAL
+        if not self.manual_check:
+            if not self.auto_check:
+                # A request already in flight may finish after the user opts out.
+                status = {}
+            elif self.saved_update and status.get("version") == self.saved_update[0]:
+                status["saved"] = self.saved_update[1]
+        self.update_version = None if status.get("saved") else status.get("version")
+        self.pending_update = None if self.manual_check else self.update_version
+        self.send({"update":status})
+        self.manual_check = False
 
     def update_status(self):
         try:
@@ -228,6 +359,11 @@ class DesktopActions:
 
     def request(self, data):
         action, rid = data["action"], data["id"]
+        if action == "peaks.control":
+            board = self.tools.server.leaderboard
+            if board:
+                self.send({"id":rid, "leaderboard":board.control(data["op"])})
+            return
         if action in ("pin","compact"):
             handler = self.set_pin if action=="pin" else self.set_compact
             handler(data["enabled"])
@@ -240,10 +376,27 @@ class DesktopActions:
                 self.capture.cancel()
             self.send({"id":rid, "result":self.capture.phase})
             return
-        if self.job:
+        if self.job or self.saving:
             self.send({"id":rid, "error":"上一项操作尚未完成，请稍后再试。"})
             return
-        if action=="billing.day":
+        if action == "records.close":
+            self.send({"id":rid, "result":self.tools.close_records(data["key"], data["snapshot"])})
+            return
+        if action == "records" and data.get("snapshot") is not None:
+            # Reading one cached page needs no disk I/O or extra timer tick.
+            try:
+                page = self.tools.records(data["key"], page=data["page"], differences=data["differences"],
+                                          snapshot=data["snapshot"])
+            except (ValueError, OSError, OverflowError):
+                self.send({"id":rid, "error":"无法读取此页，请刷新明细。"})
+            else:
+                self.send({"id":rid, "result":page})
+            return
+        if action.startswith("window.rules."):
+            from browser_rules import browser_rules
+            job = self.worker.submit(browser_rules, self.tools.server.monitor.home,
+                                     action.removeprefix("window.rules."), data.get("revision"))
+        elif action=="billing.day":
             job = self.worker.submit(self.tools.server.history.set_billing_day,data["day"])
         elif action == "update.check":
             if not self.channel.feed:
@@ -251,22 +404,37 @@ class DesktopActions:
                 return
             if not self.check:
                 self.check = self.worker.submit(self.channel.check)
+            self.manual_check = True
+            self.pending_update = None
             self.send({"update":{"state":"checking"}})
             self.send({"id":rid, "result":None})
             return
-        elif action in ("update.save", "update.zip", "update.dmg"):
+        elif action in ("update.save", "update.zip", "update.dmg", "update.deb"):
             if self.check or action not in self.channel.assets:
                 self.send({"id":rid,"error":"没有可用的新版本。"})
                 return
-            path = self.choose_file(action)
-            if not path:
-                self.send({"id":rid,"result":None})
-                return
-            self.saving = True
-            self.progress = None
-            self.channel.progress = 0
-            job = self.worker.submit(self.channel.save, path, action)
+            # A native save dialog may pump the window timer before it returns.
+            self.pending_update = None
+            self.saving = action
+            try:
+                path = self.choose_file(action)
+                if not path:
+                    self.send({"id":rid,"result":None})
+                    return
+                self.progress = None
+                self.channel.progress = 0
+                self.job = rid, self.worker.submit(self.channel.save, path, action)
+            finally:
+                if not self.job:
+                    self.saving = None
+            return
         elif action in ("import", "export"):
+            if action == "export":
+                try:
+                    self.tools.saved_records(data["key"], data.get("snapshot"))
+                except ActionError as exc:
+                    self.send({"id":rid, "error":str(exc)})
+                    return
             path = self.choose_file(action)
             if not path:
                 self.send({"id":rid, "result":None})
@@ -274,9 +442,11 @@ class DesktopActions:
             if action == "import":
                 job = self.worker.submit(self.tools.import_file, path)
             else:
-                job = self.worker.submit(self.tools.export_file, data["key"], data["differences"], path)
+                job = self.worker.submit(self.tools.export_file, data["key"], data["differences"], path,
+                                         data.get("snapshot"))
         elif action == "records":
-            job = self.worker.submit(self.tools.records, data["key"])
+            job = self.worker.submit(self.tools.records, data["key"], page=data.get("page"),
+                                     differences=data.get("differences", False))
         elif action == "probe":
             job = self.worker.submit(self.tools.probe, data["key"], data["model"])
         else:
@@ -285,10 +455,8 @@ class DesktopActions:
 
     def tick(self, now):
         self.capture.tick(now, self.tools.server.monitor.reports.active)
-        if self.check and self.check.done():
-            self.send({"update":self.update_status()})
-            self.check = None
-        if self.saving and self.progress != self.channel.progress:
+        self.poll_updates(now)
+        if self.saving and self.job and self.progress != self.channel.progress:
             self.progress = self.channel.progress
             self.send({"updateProgress":self.progress})
         if self.last_phase != self.capture.phase:
@@ -299,11 +467,15 @@ class DesktopActions:
         rid, job = self.job
         self.job = None
         if self.saving:
-            self.saving = False
+            action, self.saving = self.saving, None
             try:
-                self.send({"id":rid,"result":job.result()})
+                version = job.result()
             except (OSError, ValueError, HTTPException):
                 self.send({"id":rid,"error":"更新下载或校验失败，原文件未变更。"})
+            else:
+                self.saved_update = version, action
+                self.update_version = None
+                self.send({"id":rid,"result":version})
             return
         try:
             result = job.result()

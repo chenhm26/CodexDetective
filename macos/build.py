@@ -72,7 +72,7 @@ def freeze():
     assets = desktop_files(page, CACHE / "desktop")
     files = [*((p, "preview/exports") for p in assets),
              *((ROOT / "preview/public" / name, "preview/public")
-               for name in ("monitor.png", "dragon.png", "detective.png")),
+               for name in ("monitor.png", "dragon.png", "detective.png", "lens-frame.webp", "lens-expressions.webp")),
              (ROOT / "preview/src/rates.json", "preview/src"),
              (ROOT / "preview/usage_stream.py", "preview"), (notices(), ".")]
     args = [sys.executable, "-m", "PyInstaller", "--windowed", "--onedir", "--target-arch", "arm64",

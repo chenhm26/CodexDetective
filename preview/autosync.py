@@ -527,16 +527,24 @@ class AutoSync:
                 return paths
             first = datetime.fromtimestamp(now-60 if since is None else since,timezone.utc).date()
             last = datetime.fromtimestamp(now,timezone.utc).date()
-            for offset in range((last-first).days+1):
-                day = first+timedelta(days=offset)
-                for path in directory.glob(f"rollout-{day}T00-00-00-*_tokki.jsonl"):
-                    name = ROLLOUT_NAME.fullmatch(path.name)
+            if first>last:
+                return paths
+            prefixes = tuple(f"rollout-{first+timedelta(days=i)}T00-00-00-"
+                             for i in range((last-first).days+1))
+            with os.scandir(directory) as files:
+                for file in files:
+                    if not file.name.startswith(prefixes) or not file.name.endswith("_tokki.jsonl"):
+                        continue
+                    name = ROLLOUT_NAME.fullmatch(file.name)
                     if not name or name[1] not in entries:
                         continue
                     thread = name[1]
                     device = entries[thread][0]
                     if device in self.enabled and self.entries.get(thread)==Entry(device):
-                        paths[thread].append(path)
+                        paths[thread].append(directory/file.name)
+            # Preserve chronological replay across UTC midnight.
+            for group in paths.values():
+                group.sort()
         except OSError:
             # A removed cache must not interrupt the native monitor.
             self.sync_state = "storage"

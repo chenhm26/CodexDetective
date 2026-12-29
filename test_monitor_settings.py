@@ -23,7 +23,52 @@ class SettingsTests(unittest.TestCase):
             self.assertIsNone(parse('preferences',value=dict(self.value,**patch)))
         self.assertIsNone(parse('notice',kind='title'))
         self.assertIsNone(parse('notice',kind=['low']))
+        self.assertIsNone(parse('notice',kind='update'))
         self.assertTrue(parse('notice',kind='low'))
+
+    def test_update_tip_waits_for_opt_in_and_unmute_then_only_once_per_version_across_restarts(self):
+        with TemporaryDirectory() as path:
+            prefs = Preferences(Path(path))
+            notify = Mock(return_value=True)
+            prefs.notify_update("2.3.4", notify)
+            prefs.save(dict(self.value, muteUntil=2**35))
+            prefs.notify_update("2.3.4", notify)
+            prefs.save(dict(self.value, autoCheck=False))
+            prefs.notify_update("2.3.4", notify)
+            notify.assert_not_called()
+            prefs.save(self.value)
+            prefs.notify_update("2.3.4", notify)
+            prefs.notify_update("2.3.4", notify)
+            reopened = Preferences(Path(path))
+            reopened.notify_update("2.3.4", notify)
+            notify.assert_called_once_with("update")
+            reopened.notify_update("2.3.5", notify)
+            self.assertEqual(notify.call_count, 2)
+            self.assertEqual(reopened.value, self.value)
+
+    def test_suppressed_mini_tip_does_not_count_as_delivered(self):
+        with TemporaryDirectory() as path:
+            prefs = Preferences(Path(path))
+            prefs.save(self.value)
+            tray = Mock(Visible=False)
+            def show(kind):
+                return show_system_notice(tray, Mock(), prefs.value, kind,
+                                          compact=True, visible=visible, minimized=False)
+            for visible in (True, False, False):
+                prefs.notify_update("2.3.4", show)
+            tray.ShowBalloonTip.assert_called_once()
+            self.assertEqual(tray.ShowBalloonTip.call_args.args[1], "发现新版本")
+
+    def test_unavailable_system_notifier_does_not_stop_monitoring_or_retry_every_tick(self):
+        with TemporaryDirectory() as path:
+            prefs = Preferences(Path(path))
+            prefs.save(self.value)
+            notify = Mock(side_effect=RuntimeError("notification service unavailable"))
+            with self.assertLogs("monitor_settings", level="WARNING"):
+                prefs.notify_update("2.3.4", notify)
+                prefs.notify_update("2.3.4", notify)
+            notify.assert_called_once()
+            self.assertFalse(prefs.notice_path.exists())
 
     def test_host_checks_opt_in_and_sleep_before_showing_any_tip(self):
         self.assertTrue(allowed_notice(self.value,'done',50))
@@ -31,6 +76,29 @@ class SettingsTests(unittest.TestCase):
         self.assertFalse(allowed_notice(dict(self.value,muteUntil=60),'done',50))
         self.assertFalse(allowed_notice(dict(self.value,system=False),'done',50))
         self.assertFalse(allowed_notice({},'done',50))
+
+    def test_account_watch_is_local_optional_and_uses_a_fixed_notice(self):
+        with TemporaryDirectory() as folder:
+            prefs = Preferences(Path(folder))
+            self.assertTrue(prefs.watch_account)
+            disabled = ["account", "low", "slow", "diff", "done", "restored", "stall"]
+            prefs.save(dict(self.value, disabled=disabled))
+            self.assertFalse(Preferences(Path(folder)).watch_account)
+            self.assertFalse(allowed_notice(prefs.value, "account", 1))
+            with self.assertRaises(ValueError):
+                prefs.save(dict(self.value, disabled=["account", "account"]))
+        icons, tray = Mock(), Mock()
+        show_system_notice(tray, icons, self.value, "account", compact=False, visible=True, minimized=False)
+        tray.ShowBalloonTip.assert_called_once_with(5000, "Windows 账户提醒", NOTICES["account"], icons.Warning)
+        self.assertIsNone(parse_request("u", "u", json.dumps(
+            dict(id=2, action="notice", kind="account", failures=7))))
+
+    def test_clicking_an_account_tip_opens_the_issue_not_the_quota_page(self):
+        from window_tray import TrayWindow
+        tray = Mock(balloon_kind="account")
+        TrayWindow.balloon_clicked(tray)
+        tray.show_main.assert_called_once()
+        tray.send.assert_called_once_with({"showIssues": True})
 
     def test_automatic_update_checks_can_be_disabled_without_losing_old_preferences(self):
         with TemporaryDirectory() as path:
@@ -41,6 +109,47 @@ class SettingsTests(unittest.TestCase):
             self.assertFalse(Preferences(Path(path)).auto_check)
             with self.assertRaises(ValueError):
                 store.save(dict(self.value, autoCheck=1))
+
+    def test_device_counts_require_an_explicit_boolean_and_keep_id_out_of_the_page(self):
+        with TemporaryDirectory() as root:
+            profile = Path(root) / "profile"
+            prefs = Preferences(profile)
+            for choice in (None, 1, "true", {}):
+                with self.assertRaises(ValueError):
+                    prefs.save(dict(self.value, shareActivity=choice))
+            prefs.save(self.value)
+            self.assertIsNone(prefs.activity_id())
+            prefs.save(dict(self.value, shareActivity=False))
+            self.assertIsNone(prefs.activity_id())
+            self.assertFalse((profile.parent / "activity-id.txt").exists())
+            prefs.save(dict(self.value, shareActivity=True))
+            key = prefs.activity_id()
+            self.assertRegex(key, r"^[a-f0-9]{32}$")
+            self.assertNotIn(key, prefs.path.read_text())
+            self.assertNotIn(key.encode(), prefs.embed(b'<div data-desktop="1">'))
+            self.assertEqual(Preferences(profile).activity_id(), key)
+            other = Preferences(Path(root) / "second")
+            self.assertIsNone(other.activity_id())
+            other.save(dict(self.value, shareActivity=True))
+            self.assertEqual(other.activity_id(), key)
+            prefs.save(dict(self.value, shareActivity=False))
+            self.assertIsNone(prefs.activity_id())
+            self.assertIsNone(Preferences(profile).activity_id())
+
+    def test_failed_opt_out_pauses_collection_and_warns_that_the_choice_was_not_saved(self):
+        with TemporaryDirectory() as root:
+            prefs = Preferences(Path(root) / "profile")
+            prefs.save(dict(self.value, shareActivity=True))
+            prefs.path.with_suffix(".tmp").mkdir()
+            with self.assertRaises(OSError):
+                prefs.save(dict(self.value, shareActivity=False))
+            self.assertIsNone(prefs.activity_id())
+            self.assertIn("下次启动", prefs.save_error()["monitorError"])
+            self.assertFalse(prefs.save_error()["activityRestore"])
+            prefs.path.with_suffix(".tmp").rmdir()
+            prefs.save(prefs.with_mini_setting("miniTransparency", 30))
+            self.assertFalse(prefs.value["shareActivity"])
+            self.assertIsNone(prefs.activity_id())
 
     def test_banner_is_optional_and_boolean_only(self):
         with TemporaryDirectory() as path:
@@ -68,6 +177,29 @@ class SettingsTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     store.save(dict(self.value, closeAction=bad))
             self.assertEqual(Preferences(profile).value, value)
+
+    def test_small_window_settings_are_optional_validated_and_local(self):
+        with TemporaryDirectory() as folder:
+            profile = Path(folder)
+            prefs = Preferences(profile)
+            prefs.save(self.value)
+            self.assertEqual(prefs.mini_settings, dict(miniSize="standard", miniTransparency=0, miniPinned=True))
+            self.assertEqual(prefs.mini_opacity, 1.0)
+            for percent in range(0, 61, 10):
+                value = dict(self.value, miniSize="small", miniTransparency=percent, miniPinned=percent == 0)
+                prefs.save(value)
+                loaded = Preferences(profile)
+                self.assertEqual(loaded.value, value)
+                self.assertEqual(loaded.mini_settings["miniPinned"], percent == 0)
+                self.assertEqual(loaded.mini_opacity, (100 - percent) / 100)
+                self.assertEqual(loaded.save_error()["miniSettings"], loaded.mini_settings)
+            for key, bad in (("miniSize", ["mini", True, {}, None]),
+                             ("miniPinned", [0, 1, "true", "false", None, []]),
+                             ("miniTransparency", [-10, 15, 70, 100, 30.0, False, "10", None])):
+                for invalid in bad:
+                    with self.subTest(key=key, invalid=invalid):
+                        request = dict(id=1, action="preferences", value={**self.value, key: invalid})
+                        self.assertIsNone(parse_request("u", "u", json.dumps(request)))
 
     def test_close_reply_is_local_and_only_remembers_the_selected_action(self):
         def reply(choice, value=None, source='u', **kw):

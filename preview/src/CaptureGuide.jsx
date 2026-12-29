@@ -1,6 +1,9 @@
+import { useEffect, useState } from 'react'
+import { Button } from 'framework7-react'
 import { Check, Radio, ShieldCheck, TriangleAlert } from 'lucide-react'
 
-export function captureLabel({active,phase,desktop,disconnected,loading}) {
+export function captureLabel({active,phase,desktop,disconnected,loading,linux}) {
+  if(linux) return '核对模型名'
   if(active) return '采集已开启'
   if(!desktop || (disconnected||loading) && phase==='idle') return '回包采集指引'
   return ({checking:'检查启动入口',unavailable:'启动入口不可用',
@@ -12,8 +15,48 @@ function Step({number,title,children}) {
   return <li><span>{number}</span><div><strong>{title}</strong><p>{children}</p></div></li>
 }
 
+function SSHSettingsLink({bridge}) {
+  const [failed,setFailed]=useState(false)
+  useEffect(()=>{
+    function receive({data}) {
+      if(data?.sshSettingsUnavailable) setFailed(true)
+    }
+    bridge.addEventListener?.('message',receive)
+    return ()=>bridge.removeEventListener?.('message',receive)
+  },[bridge])
+  return <>
+    {failed&&<p role="alert" className="warning">未能跳转。请按第一步手动打开 Codex 的 SSH 设置。</p>}
+    <div className="tool-actions">
+      <Button className="primary external" href="codex://settings/connections/ssh" target="_blank"
+        rel="noreferrer" onClick={()=>setFailed(false)}>打开 Codex 的 SSH 设置</Button>
+    </div>
+  </>
+}
+
+export function RemoteSpeedGuide({help,bridge}) {
+  return <>
+    <p role="status"><strong>{help.label}</strong> · {help.message}</p>
+    {help.setup&&<>
+      <ol className="guide-steps">
+        <Step number="1" title="选择或添加远程电脑">在 Codex 的「设置」→「连接」→「SSH」中，选择已有连接，或用「用户名@主机地址」添加连接。</Step>
+        <Step number="2" title="开启自动连接">核对地址和端口，确认能用公钥登录。远程电脑需要 Python 3.9 或更高版本。</Step>
+        <Step number="3" title="通过 SSH 打开同一个项目">侦探姬会自动匹配会话，读到最近 60 秒的输出后开始计速。</Step>
+      </ol>
+      {bridge&&bridge.platform!=='linux'&&<SSHSettingsLink bridge={bridge}/>}
+    </>}
+  </>
+}
+
 export function CaptureGuide({tools}) {
   const {active,phase,desktop,mac,disconnected,loading,send,open,busy}=tools
+  if(tools.linux) return <div className="capture-guide">
+    <p>Linux 版直接读取本机会话，无需重启 Codex。要核对某批请求的模型名，请导入含有相同响应 ID 的回包文件。</p>
+    <div className="hint-box">导入结果仅在本次打开时有效。没有回包时，仍可查看速度和用量。</div>
+    <div className="tool-actions">
+      <button className="secondary" onClick={()=>open(null)}>关闭</button>
+      <button className="primary" disabled={!!busy} onClick={()=>open('import')}>导入回包</button>
+    </div>
+  </div>
   const quit=mac?'切换到 Codex，按 ⌘Q 退出应用。只关窗口可能仍在后台运行。':'右键系统托盘里的 Codex 图标，选择「退出」。'
   const checking=phase==='checking'
   const waiting=phase==='waiting'

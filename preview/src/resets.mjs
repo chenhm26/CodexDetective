@@ -2,6 +2,12 @@ const planName=plan=>plan?plan[0].toUpperCase()+plan.slice(1):''
 // Pacific midnight is 07:00 or 08:00 UTC on the same calendar date.
 const pacificDay=start=>new Date(start*1000).toISOString().slice(5,10)
 
+function localDayRange({dayStart,dayEnd},format) {
+  if(!dayStart || !dayEnd || dayEnd<=dayStart) return null
+  // dayEnd is exclusive. Show the last minute of the announced day.
+  return format(dayStart)+' 至 '+format(dayEnd-1)
+}
+
 export function timeUntil(seconds) {
   if(seconds<=0) return '待更新'
   const minutes=Math.floor(seconds/60)
@@ -15,11 +21,9 @@ export function timeUntil(seconds) {
 export function eventLabel(event,format) {
   const prefix=event.plan?planName(event.plan)+' · ':''
   if(event.kind==='announcement') return prefix+'预告重置 · '+(event.deadline?'最迟 ':'预计 ')+format(event.target)
-  if(event.kind==='notice' && event.dayStart){
-    const first=format(event.dayStart).slice(0,5)
-    const last=format(event.dayEnd-1).slice(0,5)
-    const dates=first===last?first:first+' 至 '+last
-    return prefix+'预告重置 · 推算为美西 '+pacificDay(event.dayStart)+'，本机 '+dates
+  if(event.kind==='notice'){
+    const range=localDayRange(event,format)
+    if(range) return prefix+'预告重置 · 推算为美西 '+pacificDay(event.dayStart)+'，本机 '+range
   }
   return prefix+({
     signal:'出现重置执行信号，到账时间以账号回报为准',
@@ -40,14 +44,35 @@ export function resetSummary(feed,plan,format) {
   if(feed.state==='stale') return idle('预测已过期','超过 30 分钟未更新，等待新消息')
   const f=feed.forecast
   if(!f) return idle('暂无下一次预告',feed.events.length?'可展开查看近期重置记录':'暂时没有明确的重置时间')
+  if(f.plan && plan && f.plan!==plan){
+    if(f.type==='signal') return idle('暂无下一次预告','仅有 '+planName(f.plan)+' 的执行信号')
+    return idle('仅有 '+planName(f.plan)+' 预告','当前套餐暂无明确预告')
+  }
+  const window=f.estimate??(f.type==='day'&&f.referenceWindow)
+  if(window && (f.type==='day'||f.type==='pattern'||f.type==='signal')){
+    const from=format(window.start),to=format(window.end)
+    const label=from+' 至 '+(from.slice(0,5)===to.slice(0,5)?to.slice(6):to)
+    if(!f.estimate) return {
+      label,badge:'历史参考',announced:true,referenceDays:window.days,
+      reason:'日期已预告 · 低置信度'
+    }
+    const announced=f.type==='day'
+    return {
+      label,badge:'低置信度',announced,estimated:true,
+      reason:announced?'日期已预告 · AI 估算时段':f.type==='signal'
+        ?'尚未预告 · AI 已复核执行信号':'尚未预告 · AI 按近期记录推算'
+    }
+  }
   if(f.type==='pattern') return {
     label:format(f.time)+' 左右',badge:'低置信度',announced:false,
     reason:'近两次预告相隔 24 小时，尚无新预告'
   }
-  if(f.plan && plan && f.plan!==plan) return idle('仅有 '+planName(f.plan)+' 预告','当前套餐暂无明确预告')
-  if(f.type==='day') return {
-    label:'已预告再次重置',badge:'时刻待定',announced:true,
-    reason:'推算为美西 '+pacificDay(f.dayStart)
+  if(f.type==='day'){
+    const range=localDayRange(f,format)
+    return {
+      label:range??'已预告再次重置',badge:'时刻待定',announced:true,
+      reason:range?'预告时段 · 本机时间':'等待公布具体时间'
+    }
   }
   return {
     label:(f.deadline?'最迟 ':'预计 ')+format(f.time),badge:'提前预告',announced:true,

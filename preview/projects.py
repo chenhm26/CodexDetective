@@ -29,12 +29,31 @@ def directory(cwd):
 def settings(home):
     path = home/".codex-global-state.sqlite"
     if not path.is_file() or not local_file(path):
-        return {}
+        return {},False
+    prefs = {}
+    partial = False
     with closing(sqlite3.connect(path.as_uri()+"?mode=ro",uri=True,timeout=.3)) as db:
         rows = db.execute("""SELECT key,value FROM settings WHERE scope='global' AND key IN
             ('local-projects','thread-project-assignments','projectless-thread-ids',
              'app-server-project-id-by-legacy-project-id-by-host')""")
-        return {k:json.loads(v) for k,v in rows}
+        # Each setting is independent. A broken alias must not undo an
+        # explicit decision to leave another thread unassigned.
+        for key,raw in rows:
+            try:
+                value = json.loads(raw)
+            except (ValueError,TypeError,RecursionError):
+                partial = True
+                continue
+            if key=="projectless-thread-ids" and isinstance(value,list):
+                clean = [item for item in value if isinstance(item,str)]
+            elif key!="projectless-thread-ids" and isinstance(value,dict):
+                clean = {k:v for k,v in value.items() if isinstance(v,dict)}
+            else:
+                partial = True
+                continue
+            partial |= len(clean)!=len(value)
+            prefs[key] = clean
+    return prefs,partial
 
 
 def project_index(db, prefs):
@@ -50,12 +69,14 @@ def project_index(db, prefs):
                     roots[directory(path)[0]].add(key)
     aliases = {}
     for mapping in prefs.get("app-server-project-id-by-legacy-project-id-by-host",{}).values():
-        aliases.update((old,new) for old,new in mapping.items() if new in names)
+        aliases.update((old,new) for old,new in mapping.items() if isinstance(new,str) and new in names)
     for key,item in prefs.get("local-projects",{}).items():
         key = aliases.get(key,key)
         names[key] = item.get("name")
-        for path in item.get("rootPaths",[]):
-            roots[directory(path)[0]].add(key)
+        paths = item.get("rootPaths")
+        if isinstance(paths,list):
+            for path in paths:
+                roots[directory(path)[0]].add(key)
     return names,roots,aliases
 
 
@@ -70,26 +91,35 @@ def local_projects(home, since, prefs, projects):
         columns = {r[1] for r in db.execute("PRAGMA table_info(threads)")}
         cwd = "cwd" if "cwd" in columns else "NULL"
         project = "project_id" if "project_id" in columns else "NULL"
-        # Archived threads may still have batches inside the history window.
-        rows = db.execute(f"SELECT id,{cwd},{project} FROM threads WHERE updated_at>=?",(since,))
-        for thread,raw,native in rows:
-            if thread in unassigned:
-                continue
+        def resolve(raw,key):
             folder,short = directory(raw)
-            assigned = assignments.get(thread,{})
-            key = native
-            if assigned.get("projectKind")=="local":
-                legacy = assigned.get("projectId")
-                key = aliases.get(legacy,legacy)
             if not key and folder and len(roots.get(folder,()))==1:
                 key, = roots[folder]
             name = names.get(key)
             if isinstance(name,str) and ntpath.isabs(name):
                 name = directory(name)[1]
             if isinstance(name,str) and name.strip():
-                projects[digest(thread)[:16]] = (digest("project\0"+key)[:16],name)
-            elif short:
-                projects[digest(thread)[:16]] = (digest("folder\0"+folder)[:16],short)
+                return digest("project\0"+str(key))[:16],name
+            if short:
+                return digest("folder\0"+folder)[:16],short
+
+        # Archived threads can still have batches. Resolve repeated paths once
+        # per read, after applying explicit assignments to shared directories.
+        resolved = {}
+        rows = db.execute(f"SELECT id,{cwd},{project} FROM threads WHERE updated_at>=?",(since,))
+        for thread,raw,key in rows:
+            if thread in unassigned or not isinstance(thread,str):
+                continue
+            assigned = assignments.get(thread)
+            if assigned and assigned.get("projectKind")=="local":
+                legacy = assigned.get("projectId")
+                if isinstance(legacy,str):
+                    key = aliases.get(legacy,legacy)
+            pair = raw,key
+            if pair not in resolved:
+                resolved[pair] = resolve(raw,key)
+            if resolved[pair]:
+                projects[digest(thread)[:16]] = resolved[pair]
 
 
 def paired_projects(home, now, devices, projects):
@@ -110,13 +140,12 @@ def paired_projects(home, now, devices, projects):
                 projects[session] = (digest(host+"\0"+folder)[:16],device+" · "+short)
 
 
-def prepare_projects(db, home, start, end, now):
+def prepare_projects(db, home, start, end, now, previous=None):
     projects = {}
     devices = dict(db.execute("""SELECT session,device FROM paired_batches
         WHERE at>=? AND at<? GROUP BY session""",(start,end)))
-    partial = False
     try:
-        prefs = settings(home)
+        prefs,partial = settings(home)
     except (OSError,sqlite3.Error,ValueError,TypeError):
         prefs = {}
         partial = True
@@ -129,13 +158,19 @@ def prepare_projects(db, home, start, end, now):
         paired_projects(home,now,devices,projects)
     except (OSError,sqlite3.Error,TypeError,AttributeError):
         partial = True
-    db.execute("CREATE TEMP TABLE session_projects(session TEXT PRIMARY KEY,project TEXT) WITHOUT ROWID")
-    db.executemany("INSERT INTO session_projects VALUES(?,?)",
-                   ((session,key) for session,(key,_) in projects.items()))
+    # Both keys have fixed width. Compare only assignments, never paths or
+    # labels. A rename needs fresh labels but no recalculation of usage.
+    membership = digest("".join(session+key for session,(key,_) in projects.items()))
+    if previous!=membership:
+        db.execute("""CREATE TEMP TABLE IF NOT EXISTS session_projects(
+            session TEXT PRIMARY KEY,project TEXT NOT NULL) WITHOUT ROWID""")
+        db.execute("DELETE FROM session_projects")
+        db.executemany("INSERT INTO session_projects VALUES(?,?)",
+                       ((session,key) for session,(key,_) in projects.items()))
     names = dict(projects.values())
     names["unknown"] = "未识别项目"
     counts = Counter(name.casefold() for name in names.values())
     for key,name in names.items():
         if key!="unknown" and counts[name.casefold()]>1:
             names[key] += " · "+key[:6]
-    return names,partial
+    return names,partial,membership

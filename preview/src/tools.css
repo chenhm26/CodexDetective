@@ -70,6 +70,8 @@ body:has(.toolbox[open]) { overflow:hidden; }
 .toolbox .primary { background:var(--accent); color:var(--surface); font-weight:650; }
 .toolbox .primary:enabled:hover { background:var(--icon); }
 .toolbox .primary:focus-visible { outline-color:var(--surface); outline-offset:-4px; }
+.toolbox a.primary:focus-visible { outline:2px solid var(--surface); }
+.toolbox a.primary:hover { text-decoration:underline; text-underline-offset:3px; }
 .toolbox .secondary { border-color:var(--rule); color:var(--ink); }
 .toolbox .secondary:enabled:hover { border-color:var(--accent); color:var(--accent); }
 .guide-steps { padding:0; margin:22px 0; list-style:none; }
@@ -212,6 +214,7 @@ body:has(.toolbox[open]) { overflow:hidden; }
 }
 header .desktop-tools .new-version { color:var(--accent); }
 .software-update { border-top:1px solid var(--line); margin-top:12px; padding-top:6px; font-size:14px; }
+.toolbox>.software-update { border:0; margin:0; padding:0; }
 .version-line,.update-links { display:flex; align-items:center; gap:4px 14px; flex-wrap:wrap; }
 .version-line { justify-content:space-between; color:var(--muted); font-size:13px; }
 .software-update [role=status] { color:var(--text); line-height:1.55; overflow-wrap:anywhere; }

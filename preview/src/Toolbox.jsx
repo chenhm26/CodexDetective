@@ -16,10 +16,10 @@ const views={
 }
 
 export function ToolButtons({tools}) {
-  const available=tools.update.state==='available'&&!tools.update.saved
+  const available=tools.updateVersion
   return <>
     <button className={'capture-entry'+(tools.active?' connected':'')} aria-label={captureLabel(tools)}
-      title="查看回包采集状态和操作指引" onClick={()=>tools.open('capture')}>
+      title={tools.linux?'了解如何导入回包核对模型名':'查看回包采集状态和操作指引'} onClick={()=>tools.open('capture')}>
       <Radio/><span>{captureLabel(tools)}</span>
     </button>
     {tools.desktop&&<button className="desktop-tools" aria-label="会话工具"
@@ -37,10 +37,11 @@ const updateLabels={
 const packages={
   'update.save':['下载安装包','从托盘退出侦探姬，再运行安装包。'],
   'update.zip':['下载免安装版','从托盘退出侦探姬，再解压到新目录。'],
+  'update.deb':['下载 DEB','退出侦探姬，再用系统软件安装器打开 DEB 文件。'],
   'update.dmg':['下载 DMG','退出侦探姬，打开 DMG，将新版拖入「应用程序」。'],
 }
 
-function SoftwareUpdate({tools:{update,busy,send}}) {
+export function SoftwareUpdate({tools:{update,busy,send}}) {
   const {state,actions,version,progress,saved,error}=update
   const checking=state==='checking'||busy==='update.check'
   const downloading=busy in packages
@@ -52,7 +53,7 @@ function SoftwareUpdate({tools:{update,busy,send}}) {
   }
   return <section className="software-update" aria-label="软件更新">
     <div className="version-line">
-      <span>Codex 侦探姬 0.2.24 · 非官方工具</span>
+      <span>Codex 侦探姬 0.2.31 · 非官方工具</span>
       {actionButton('update.check',checking?'正在检查…':retry?'重试':'检查更新')}
     </div>
     <div role="status">
@@ -147,7 +148,7 @@ export function Toolbox({tools}) {
     aria-labelledby="tool-title" onCancel={e=>{e.preventDefault();open(null)}}>
     <div className="tool-head">
       {back?<button aria-label="返回工具" title="返回工具" disabled={!!busy} onClick={()=>open('tools')}><ArrowLeft/></button>:<Icon/>}
-      <h2 id="tool-title">{title}</h2>
+      <h2 id="tool-title">{tools.linux&&view==='capture'?'核对模型名':title}</h2>
       <button aria-label="关闭" title="关闭" className="tool-close" onClick={()=>open(null)}><X/></button>
     </div>
     {view==='tools'&&<Menu tools={tools}/>}

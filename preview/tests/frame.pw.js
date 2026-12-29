@@ -4,7 +4,10 @@ async page=>{
   const host=page.url()
   const name='检查订单离线重连后的保存流程 · Windows 端'
   const rows=[{name,project:'报表系统',key:'a'.repeat(16),rate:57.5,minute_tokens:3450,at:99,startedAt:80,finished:false,recent:[]}]
-  await page.route('**/sessions/*',route=>route.fulfill({json:{time:100,rows}}))
+  let offline=false
+  const meter={minutes:10080,used:36,at:100,plan:'pro'}
+  await page.route('**/sessions/*',route=>offline?route.fulfill({status:503,json:{}}):
+    route.fulfill({json:{time:100,rows,meter,peaks:{speed:575,sessions:1}}}))
   const resize=page.locator('.window-resize')
   if(await button('关闭窗口').count()||await resize.count())throw Error('普通页面不应接管窗口')
   await page.route(host,async route=>{
@@ -29,7 +32,9 @@ async page=>{
   })
   async function fits(width,height,bar){
     await page.setViewportSize({width,height})
-    await button('关闭窗口').waitFor()
+    await button(bar==='header'?'关闭窗口':'关闭悬浮窗').waitFor()
+    // ResizeObserver switches the mini layout on the next frame.
+    if(bar==='.mini-bar')await page.locator(width<288||height<148?'.mini[data-small]':'.mini:not([data-small])').waitFor()
     const issue=await page.locator(bar).evaluate(el=>{
       const actions=el.querySelectorAll('button')
       if(getComputedStyle(el).webkitAppRegion!=='drag')return '没有拖动区'
@@ -70,7 +75,7 @@ async page=>{
   }
   try{
     await page.reload()
-    await button('打开悬浮小窗').waitFor()
+    await button('打开悬浮窗').waitFor()
     for(const width of [390,520,620,772,810,900,1024,1151,1366,1920])await fits(width,710,'header')
     await checkResize()
     await button('最大化窗口').click()
@@ -78,27 +83,97 @@ async page=>{
     if(await resize.count())throw Error('最大化时不应保留缩放区')
     await button('还原窗口').click()
     await button('跟随选中').click()
-    await button('打开悬浮小窗').click()
+    await button('打开悬浮窗').click()
     for(const width of [352,310,292])await fits(width,151,'.mini-bar')
     await checkResize()
     await page.getByText('报表系统',{exact:true}).waitFor()
     const end=page.locator('.mini .task-name span').last()
     if(await end.innerText()!=='Windows 端'||await end.evaluate(e=>e.clientWidth<e.scrollWidth))
       throw Error('窗口按钮挤掉了任务名末尾')
-    await button('最小化窗口').click()
+    for(const colorScheme of ['light','dark']){
+      await page.emulateMedia({colorScheme})
+      for(const [width,height] of [[240,108],[224,104],[284,140],[352,108],[240,181]]){
+        await fits(width,height,'.mini-bar')
+        if(await page.locator('.mini-bar button:visible').count()!==3)
+          throw Error('窄仪表盘顶栏应只保留会话选择、返回主窗口和关闭')
+        const issue=await page.locator('.mini').evaluate(el=>{
+          if(el.scrollWidth>innerWidth||el.scrollHeight>innerHeight)return '悬浮窗溢出'
+          const rect=s=>el.querySelector(s).getBoundingClientRect()
+          const bar=rect('.mini-bar'),foot=rect('.mini-bottom')
+          for(const selector of ['.mini-reading','.mini-dial']){
+            const box=rect(selector)
+            if(box.top<bar.bottom-1||box.bottom>foot.top+1||box.height<32)return selector+' 与顶栏或底栏重叠'
+          }
+          if(rect('.mini-number small').right>rect('.mini-dial').left)return '读数盖住小叽'
+          const status=el.querySelector('.mini-bottom .mini-scope')
+          if(!status?.innerText||!el.querySelector('.mini-bottom').innerText.includes('64%'))return '底栏缺少状态或余量'
+          if(status.scrollWidth>status.clientWidth+1)return '任务状态被截断'
+          const title=el.querySelector('.mini-switch')
+          if(!title.innerText.includes('Windows 端')||!title.title.includes('报表系统'))return '跟随任务不明确'
+          const suffix=title.querySelector('.task-name span:last-child')
+          if(!suffix.clientWidth||suffix.clientWidth<suffix.scrollWidth)return '任务名末尾被截断'
+          if(!rect('.mini-switch svg').width)return '没有显示换任务入口'
+          const pin=el.querySelector('.mini-pin')
+          if(!pin||getComputedStyle(pin).webkitAppRegion!=='no-drag')return '图钉被拖动区覆盖'
+          const point=pin.getBoundingClientRect()
+          if(point.right>innerWidth||!pin.contains(document.elementFromPoint(point.x+point.width/2,point.y+point.height/2)))
+            return '图钉无法点击'
+          if(getComputedStyle(el).opacity!=='1')return '原生窗口内重复叠加了透明度'
+        })
+        if(issue)throw Error(width+'×'+height+' '+issue)
+      }
+    }
+    await fits(224,104,'.mini-bar')
+    await checkResize()
+    await button('换任务').click()
+    await button('全部会话').click()
+    await page.locator('.mini-switch',{hasText:'全部会话'}).waitFor()
+    for(const [width,height] of [[284,140],[240,108],[224,104]]){
+      await fits(width,height,'.mini-bar')
+      const clipped=await page.locator('.mini-bottom').evaluate(el=>{
+        if(el.scrollWidth>el.clientWidth+1||el.scrollHeight>el.clientHeight+2)return true
+        return [...el.querySelectorAll('button')].some(b=>{
+          const r=b.getBoundingClientRect()
+          return [.2,.5,.8].some(y=>!b.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height*y)))
+        })
+      })
+      if(clipped)throw Error('紧凑悬浮窗的合计状态或按钮被裁切 '+width)
+      if(!await page.getByText('1 个可测',{exact:true}).isVisible())throw Error('没有显示合计状态')
+      if(await page.getByText('提醒中心',{exact:true}).isVisible())throw Error('迷你窗空提醒应只显示铃铛')
+    }
+    const warning=page.getByText('已断开，等待重连',{exact:true})
+    offline=true
+    await warning.waitFor()
+    if(await warning.evaluate(el=>el.scrollWidth>el.clientWidth))throw Error('断线提示被截断')
+    offline=false
+    await warning.waitFor({state:'hidden'})
+    await button('换任务').click()
+    await page.locator('.mini-task').first().click()
+    await page.locator('.mini-switch',{hasText:'Windows 端'}).waitFor()
+    await button('换任务').click()
+    await fits(224,104,'.mini-bar')
+    await page.keyboard.press('Escape')
+    if(!await button('换任务').evaluate(el=>document.activeElement===el))throw Error('返回紧凑悬浮窗时失焦')
+    await page.locator('.mini-bell').click()
+    await fits(224,104,'.mini-bar')
+    await page.keyboard.press('Escape')
+    await fits(292,151,'.mini-bar')
+    await page.locator('.mini-scope-toggle').waitFor()
+    if(await button('最小化窗口').count()||await button('最大化窗口').count())throw Error('仪表盘仍有缩放按钮')
+    await button('关闭悬浮窗').click()
     await button('换任务').click()
     await fits(292,151,'.mini-bar')
     await page.keyboard.press('Escape')
     await page.locator('.mini-bell').click()
     await fits(292,151,'.mini-bar')
     await page.keyboard.press('Escape')
-    await button('返回实时监控').click()
+    await button('返回主窗口').click()
     await fits(900,640,'header')
     await button('关闭窗口').click()
     const cmds=await page.evaluate(()=>window.commands)
-    if(cmds.map(m=>m.action).join()!=='window.toggle,window.toggle,window.minimize,window.close'||
+    if(cmds.map(m=>m.action).join()!=='window.toggle,window.toggle,window.close,window.close'||
       cmds.some(m=>Object.keys(m).length!==2))throw Error('窗口指令不匹配')
-    return '原生回退、主窗十档宽度、长标题、最小小窗、子面板、拖动区和窗口指令'
+    return '原生回退、主窗十档宽度、长标题、两种悬浮窗、子面板、拖动区和窗口指令'
   }finally{
     await page.unroute(host)
     await page.unroute('**/sessions/*')

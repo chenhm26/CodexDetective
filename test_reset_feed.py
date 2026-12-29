@@ -1,9 +1,15 @@
+import gzip
+import io
 import json
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import MagicMock, patch
 
-from desktop_window import allowed_external
+from desktop_actions import allowed_external
+from monitor_settings import Preferences
 from reset_feed import ResetFeed
+from updates import VERSION
 
 
 NOW = 1798421478
@@ -23,6 +29,132 @@ def day_bulletin():
 
 
 class ResetFeedTests(unittest.TestCase):
+    def test_history_reference_is_limited_to_announced_day_and_never_becomes_ai_output(self):
+        data=day_bulletin()
+        window=dict(start=1798581600,end=1798588800,days=2)
+        data.update(referenceWindow=window,checked=window["end"]-10)
+        feed=ResetFeed()
+        with patch("reset_feed.fetch",return_value=json.dumps(data).encode()):
+            feed.refresh(data["checked"])
+        self.assertEqual(feed.view(data["checked"])["forecast"],
+                         dict(type="day",referenceWindow=window,**data["dayForecast"]))
+        self.assertEqual(feed.view(window["end"])["forecast"],dict(type="day",**data["dayForecast"]))
+        for bad in [dict(window,days=1),dict(window,start=True),dict(window,end=window["end"]+3600)]:
+            with patch("reset_feed.fetch",return_value=json.dumps(dict(data,referenceWindow=bad)).encode()):
+                feed.refresh(data["checked"])
+            self.assertNotIn("referenceWindow",feed.view(data["checked"])["forecast"])
+
+    def test_ai_review_matches_the_latest_signal_and_expires_at_the_end_of_the_window(self):
+        signal=1798497900
+        estimate=dict(start=1798585200,end=1798592400,model="gpt-6.3-astra",signalAt=signal)
+        data=dict(schema=2,checked=estimate["end"]-50,forecast=None,estimate=estimate,
+                  events=[dict(kind="credit",at=signal+30),dict(kind="signal",at=signal,plan="plus")])
+        feed=ResetFeed()
+        with patch("reset_feed.fetch",return_value=json.dumps(data).encode()):
+            feed.refresh(data["checked"])
+        window={k:v for k,v in estimate.items() if k!="signalAt"}
+        self.assertEqual(feed.view(estimate["end"]-1)["forecast"],
+                         dict(type="signal",plan="plus",estimate=window))
+        self.assertIsNone(feed.view(estimate["end"])["forecast"])
+
+    def test_stale_mismatched_or_unsupported_signal_estimate_is_not_a_forecast(self):
+        signal=1798497900
+        event=dict(kind="signal",at=signal)
+        estimate=dict(start=1798585200,end=1798592400,model="gpt-6.3-astra",signalAt=signal)
+        data=dict(schema=2,checked=signal+180,forecast=None,estimate=estimate,events=[event])
+        for bad in [dict(data,events=[]),dict(data,events=[dict(kind="withdrawn",at=signal+100),event]),
+                    dict(data,events=[dict(event,at=signal+1)]),dict(data,estimate=dict(estimate,signalAt=True)),
+                    dict(data,estimate=dict(estimate,model="other")),
+                    dict(data,estimate=dict(estimate,start=signal+7200,end=signal+10800)),
+                    dict(data,estimate=dict(estimate,end=estimate["end"]+1800)),
+                    dict(data,estimate=dict(estimate,start=estimate["start"]+1))]:
+            feed=ResetFeed()
+            with self.subTest(bad=bad),patch("reset_feed.fetch",return_value=json.dumps(bad).encode()):
+                feed.refresh(data["checked"])
+                self.assertIsNone(feed.view(data["checked"])["forecast"])
+
+    def test_day_estimate_expires_independently_without_changing_the_announced_day(self):
+        data = day_bulletin()
+        estimate = dict(start=1798585200,end=1798592400,model="gpt-6.3-astra")
+        data.update(estimate=dict(estimate,private="ignored"),checked=estimate["end"]-60)
+        feed = ResetFeed()
+        with patch("reset_feed.fetch",return_value=json.dumps(data).encode()):
+            feed.refresh(data["checked"])
+        before = feed.view(estimate["end"]-1)["forecast"]
+        self.assertEqual(before,dict(type="day",estimate=estimate,**data["dayForecast"]))
+        self.assertEqual(feed.view(estimate["end"])["forecast"],dict(type="day",**data["dayForecast"]))
+        self.assertNotIn("ignored",json.dumps(before))
+        self.assertIsNone(feed.view(data["checked"]+1800)["forecast"])
+
+    def test_invalid_estimate_never_supersedes_a_valid_bulletin(self):
+        good = dict(start=1798585200,end=1798592400,model="gpt-6.3-astra")
+        for bad in [True,{},dict(good,start=True),dict(good,model="untrusted"),dict(good,end=good["start"]),
+                    dict(good,start=1798531200),dict(good,start=1798615800,end=1798619400)]:
+            data = dict(day_bulletin(),estimate=bad)
+            feed = ResetFeed()
+            with self.subTest(bad=bad),patch("reset_feed.fetch",return_value=json.dumps(data).encode()):
+                feed.refresh(data["checked"])
+                self.assertEqual(feed.view(data["checked"])["forecast"],dict(type="day",**data["dayForecast"]))
+        data = dict(bulletin(),estimate=good)
+        with patch("reset_feed.fetch",return_value=json.dumps(data).encode()):
+            feed.refresh(NOW)
+            self.assertEqual(feed.view(NOW)["forecast"],data["forecast"])
+
+    def test_pattern_estimate_ends_without_inventing_an_announcement(self):
+        time = NOW+3600
+        estimate = dict(start=time-1800,end=time+1800,model="gpt-6.3-astra")
+        data = dict(schema=2,checked=time-60,forecast=dict(type="pattern",time=time),estimate=estimate,
+                    events=[dict(kind="signal",at=time-86400),
+                            dict(kind="announcement",at=time-90000,target=time-86400,deadline=True),
+                            dict(kind="announcement",at=time-180000,target=time-172800,deadline=True)])
+        feed = ResetFeed()
+        with patch("reset_feed.fetch",return_value=json.dumps(data).encode()):
+            feed.refresh(data["checked"])
+        self.assertEqual(feed.view(time-1)["forecast"],dict(data["forecast"],estimate=estimate))
+        self.assertIsNone(feed.view(time)["forecast"])
+
+    def test_only_participating_desktops_add_one_header_to_the_existing_get(self):
+        with TemporaryDirectory() as root, patch("reset_feed.fetch", return_value=json.dumps(bulletin()).encode()) as get:
+            prefs = Preferences(Path(root) / "profile")
+            value = dict(pins=["e"*16], density="auto", low=10, stall=5, muteUntil=0, system=False, disabled=[])
+            feed = ResetFeed(prefs)
+            feed.refresh(NOW)
+            self.assertIsNone(get.call_args.args[0].get_header("X-detective-activity"))
+            prefs.save(dict(value, shareActivity=True))
+            for os, name in (("win32", "windows"), ("darwin", "macos"), ("linux", "linux")):
+                with patch("reset_feed.sys.platform", os):
+                    feed.refresh(NOW)
+                request = get.call_args.args[0]
+                self.assertEqual(request.full_url, "https://codex.1-08.com/v2/resets.json")
+                self.assertIsNone(request.data)
+                self.assertEqual(dict(request.header_items()), {
+                    "User-agent": "CodexDetective/" + VERSION, "Accept": "application/json",
+                    "Accept-encoding": "gzip",
+                    "X-detective-activity": prefs.activity_id() + "/" + name})
+                self.assertNotIn(prefs.activity_id(), json.dumps(feed.view(NOW)))
+            prefs.save(dict(value, shareActivity=False))
+            feed.refresh(NOW)
+            self.assertIsNone(get.call_args.args[0].get_header("X-detective-activity"))
+            self.assertEqual(get.call_count, 5)
+
+    def test_invalid_or_unreadable_id_never_blocks_forecasts_or_sends_a_replacement(self):
+        with TemporaryDirectory() as root, patch("reset_feed.fetch", return_value=json.dumps(bulletin()).encode()) as get:
+            prefs = Preferences(Path(root) / "profile")
+            prefs.save(dict(pins=[], density="dense", low=10, stall=5, muteUntil=0, system=False,
+                            disabled=[], shareActivity=True))
+            feed = ResetFeed(prefs)
+            path = Path(root) / "activity-id.txt"
+            path.write_text("private text\\r\\ninvalid")
+            with self.assertLogs(level="WARNING") as log:
+                feed.refresh(NOW)
+                path.unlink()
+                path.mkdir()
+                feed.refresh(NOW)
+            self.assertNotIn("private text", str(log.output))
+            for call in get.call_args_list:
+                self.assertIsNone(call.args[0].get_header("X-detective-activity"))
+            self.assertEqual(feed.view(NOW)["state"], "ok")
+
     def test_date_only_bulletin_never_creates_an_exact_time(self):
         data = day_bulletin()
         data["events"][0].update(plan="pro", text="untrusted")
@@ -84,9 +216,36 @@ class ResetFeedTests(unittest.TestCase):
             self.assertEqual(request.full_url,"https://codex.1-08.com/v2/resets.json")
             self.assertEqual(request.get_method(), "GET")
             self.assertEqual(request.get_header("Accept"), "application/json")
+            self.assertEqual(request.get_header("Accept-encoding"), "gzip")
             self.assertTrue(request.get_header("User-agent").startswith("CodexDetective/"))
             self.assertIsNone(request.data)
             self.assertEqual(limit, 16384)
+
+    def test_response_can_be_plain_or_gzipped_at_the_size_limit(self):
+        raw = json.dumps(bulletin()).encode().ljust(16384)
+        for encoding, body in (("", raw), ("gzip", gzip.compress(raw))):
+            with self.subTest(encoding=encoding), patch("updates.build_opener") as opener:
+                response = io.BytesIO(body)
+                response.headers = {"Content-Encoding": encoding}
+                opener.return_value.open.return_value = response
+                feed = ResetFeed()
+                feed.refresh(NOW)
+                self.assertEqual(feed.view(NOW)["forecast"]["time"], NOW+900)
+
+    def test_invalid_or_oversize_gzip_is_rejected_without_a_second_request(self):
+        raw = json.dumps(bulletin()).encode()
+        compressed = gzip.compress(raw)
+        for encoding, body in (("br", raw), ("gzip", raw), ("gzip", compressed[:-1]),
+                               ("gzip", compressed+b"extra"), ("gzip", gzip.compress(raw.ljust(16385))),
+                               ("gzip", compressed.ljust(16385,b"\0"))):
+            with self.subTest(encoding=encoding, size=len(body)), patch("updates.build_opener") as opener:
+                response = io.BytesIO(body)
+                response.headers = {"Content-Encoding": encoding}
+                opener.return_value.open.return_value = response
+                feed = ResetFeed()
+                feed.refresh(NOW)
+                self.assertEqual(feed.view(NOW)["reason"], "data")
+                opener.return_value.open.assert_called_once()
 
     def test_client_drops_past_forecast_and_expires_stale_origin_even_after_new_download(self):
         feed = ResetFeed()
@@ -147,9 +306,20 @@ class ResetFeedTests(unittest.TestCase):
         feed.stop.is_set.return_value=False
         feed.stop.wait.side_effect=[False,False,False,False,True]
         with patch("reset_feed.time.time", return_value=NOW), \
+             patch("reset_feed.time.monotonic", return_value=0), \
              patch("reset_feed.fetch", side_effect=[TimeoutError,TimeoutError,json.dumps(bulletin()).encode(),TimeoutError]):
             feed.run()
-        self.assertEqual([call.args[0] for call in feed.stop.wait.call_args_list],[1,5,15,300,5])
+        self.assertEqual([call.args[0] for call in feed.stop.wait.call_args_list],[1,5,15,600,5])
+
+    def test_successful_requests_start_ten_minutes_apart_including_download_time(self):
+        feed = ResetFeed()
+        feed.stop = MagicMock()
+        feed.stop.wait.side_effect = [False, False, True]
+        with patch("reset_feed.time.time", return_value=NOW), \
+             patch("reset_feed.time.monotonic", side_effect=[1, 4, 601, 609]), \
+             patch("reset_feed.fetch", return_value=json.dumps(bulletin()).encode()):
+            feed.run()
+        self.assertEqual([c.args[0] for c in feed.stop.wait.call_args_list], [1, 597, 592])
 
     def test_local_tls_failure_and_bad_service_data_are_distinguished(self):
         for error,reason in [(FileNotFoundError("local path"),"runtime"),

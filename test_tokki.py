@@ -23,7 +23,7 @@ class DesktopTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.home = Path(tmp.name).resolve()
-        local = patch.dict(os.environ, LOCALAPPDATA=str(self.home / "local"))
+        local = patch.dict(os.environ, LOCALAPPDATA=str(self.home / "local"), XDG_DATA_HOME=str(self.home / "data"))
         local.start()
         self.addCleanup(local.stop)
         self.page = self.home / "monitor.html"
@@ -89,6 +89,70 @@ class DesktopTests(unittest.TestCase):
         self.assertIn("0.0 tok/s",startup_text([dict(minute_tokens=0,rate=0,finished=False)]))
         self.assertIn("0.3 tok/s",startup_text([dict(minute_tokens=10),dict(minute_tokens=5)]))
 
+    def test_desktop_records_unfiltered_live_peaks_even_in_history_and_after_restart(self):
+        from test_codex_speed import usage
+        now = int(time.time())
+        (self.home/"sessions").mkdir()
+        with closing(sqlite3.connect(self.home/"state_5.sqlite")) as db, db:
+            for key, updated, tokens in (("first", now, 6000), ("second", now, 6462),
+                                         ("earlier", now-7200, 0)):
+                path = self.home/"sessions"/(key+".jsonl")
+                item = json.loads(usage(3, tokens, tokens, thread=key))
+                item["payload"]["model"] = "gpt-6-luna" if key == "second" else "gpt-6.3-astra"
+                item["timestamp"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(updated-2))
+                path.write_text(json.dumps(item, separators=(",", ":"))+"\n", "utf-8")
+                db.execute("INSERT INTO threads VALUES(?,?,?,?,?,0)", (key, key, "demo", str(path), updated))
+        with patch("leaderboard.fetch") as send, patch("reset_feed.fetch", side_effect=TimeoutError):
+            with desktop_server(self.home, self.page, watch_resets=True) as server:
+                first = json.loads(server.read_sessions(24))
+                self.assertEqual(len(first["rows"]), 3)
+                self.assertEqual(first["peaks"]["speed"], 2077)
+                self.assertEqual(first["peaks"]["sessions"], 2)
+                self.assertEqual(first["peaks"]["single"], 1077)
+                self.assertEqual(sorted(row["peak"]["speed"] for row in first["rows"] if "peak" in row),
+                                 [1000, 1077])
+                fastest = next(row for row in first["rows"] if row["rate"] == 107.7)
+                self.assertEqual(first["peaks"]["singleKey"], fastest["key"])
+                self.assertEqual(first["peaks"]["singleModel"], dict(name="gpt-6-luna", source="requested"))
+                self.assertEqual(fastest["peak"]["model"], first["peaks"]["singleModel"])
+                self.assertEqual([item["speed"] for item in first["peaks"]["byModel"]], [1077, 1000])
+                self.assertEqual(server.leaderboard.scores, (2077, 2, 1077))
+                self.assertNotIn("token", first["peaks"])
+            self.assertFalse(server.leaderboard.worker.is_alive())
+            with closing(sqlite3.connect(self.home/"state_5.sqlite")) as db, db:
+                db.execute("UPDATE threads SET archived=1")
+            with desktop_server(self.home, self.page, watch_resets=True) as reopened:
+                self.assertEqual(json.loads(reopened.read_sessions(1))["peaks"], first["peaks"])
+            with desktop_server(self.home, self.page) as check:
+                self.assertIsNone(check.leaderboard)
+                self.assertNotIn("peaks", json.loads(check.read_sessions(1)))
+            send.assert_not_called()
+
+    def test_tray_sampling_only_fills_pauses_in_page_refreshes(self):
+        from peak_records import save_json
+        from test_codex_speed import usage
+        now = int(time.time())
+        log = self.home/"sessions"/"sample.jsonl"
+        log.parent.mkdir()
+        record = json.loads(usage(2, 900, 900))
+        record["timestamp"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now-2))
+        log.write_text(json.dumps(record, separators=(",", ":"))+"\n", "utf-8")
+        with closing(sqlite3.connect(self.home/"state_5.sqlite")) as db, db:
+            db.execute("INSERT INTO threads VALUES('abc','task','model',?,?,0)", (str(log), now))
+        saved = threading.Event()
+        def wrote(path, values):
+            save_json(path, values)
+            saved.set()
+        with patch("peak_records.save_json", side_effect=wrote), \
+             patch("reset_feed.fetch", side_effect=TimeoutError), \
+             desktop_server(self.home, self.page, watch_resets=True) as server:
+            self.assertTrue(saved.wait(4), "a hidden WebView cannot be the only source of refreshes")
+            with server.lock:
+                self.assertEqual(server.peaks.view()["speed"], 150)
+                server.read_sessions(1)
+            with patch.object(server, "read_sessions", side_effect=AssertionError):
+                server.sample_if_idle()
+
     def test_failed_preload_is_retried_by_first_request(self):
         from codex_speed import Monitor
         with patch.object(Monitor,"refresh",side_effect=sqlite3.OperationalError("locked")), \
@@ -150,7 +214,7 @@ class DesktopTests(unittest.TestCase):
         app.mkdir()
         def serve(home, **kwargs):
             return desktop_server(home,self.page,**kwargs)
-        with patch("tokki.Instance") as instance, patch("desktop_window.show"), \
+        with patch.object(sys, "platform", "win32"), patch("tokki.Instance") as instance, patch("desktop_window.show"), \
              patch("tokki.ResetFeed"), \
              patch("tokki.desktop_server",side_effect=serve), patch.object(sys,"frozen",True,create=True), \
              patch.object(sys,"executable",str(app/"CodexDetective.exe")):
@@ -174,9 +238,13 @@ class DesktopTests(unittest.TestCase):
              desktop_server(self.home,self.page,watch_resets=True) as server:
             try:
                 self.assertTrue(entered.wait(4))
+                self.assertIs(server.resets.preferences, server.preferences)
+                self.assertIn(b'data-activity="1"', server.page)
+                self.assertIn(b'data-sync="1"', server.page)
                 code, body = self.fetch(server, "/sessions/1", {"X-Codex-Monitor":"1"})
                 self.assertEqual(code,200)
                 self.assertEqual(json.loads(body)["resets"]["state"],"checking")
+                self.assertEqual(json.loads(body)["resets"]["deviceSync"],{"enabled":False})
             finally:
                 release.set()
         self.assertTrue(server.resets.stop.is_set())
@@ -191,6 +259,8 @@ class DesktopTests(unittest.TestCase):
                 self.assertEqual(status, 200)
                 self.assertIn(b'data-live="1"', body)
                 self.assertIn(b'data-desktop="1"', body)
+                self.assertNotIn(b'data-activity', body)
+                self.assertNotIn(b'data-sync', body)
                 self.assertEqual(self.fetch(server, "/sessions/1")[0], 403)
                 code, data = self.fetch(server, "/sessions/1", {"X-Codex-Monitor": "1"})
                 self.assertEqual(code, 200)
@@ -202,15 +272,16 @@ class DesktopTests(unittest.TestCase):
         from tokki import PAGE
         public = Path(__file__).parent/"preview/public"
         with desktop_server(self.home,self.page) as server:
-            for name in ("monitor.png","dragon.png","detective.png"):
+            for name in ("monitor.png","dragon.png","detective.png","lens-frame.webp","lens-expressions.webp"):
                 with self.subTest(name=name):
                     with closing(HTTPConnection("127.0.0.1",server.server_port,timeout=3)) as conn:
                         conn.request("GET","/"+name)
                         response=conn.getresponse()
                         self.assertEqual(response.status,200)
-                        self.assertEqual(response.getheader("Content-Type"),"image/png")
+                        self.assertEqual(response.getheader("Content-Type"),"image/"+name.split(".")[-1])
                         self.assertEqual(response.read(),(public/name).read_bytes())
-            for path in ("/public/dragon.png","/../tokki.py","/%2e%2e/monitor.png","/history.sqlite3"):
+            for path in ("/public/dragon.png","/../tokki.py","/%2e%2e/monitor.png","/history.sqlite3",
+                         "/unknown.webp","/public/lens-frame.webp"):
                 self.assertEqual(self.fetch(server,path)[0],404)
             self.assertEqual(self.fetch(server,"/dragon.png",{"Host":"example.invalid"})[0],403)
         self.assertEqual(PAGE.name,"desktop.html")
@@ -253,7 +324,7 @@ class DesktopTests(unittest.TestCase):
     def test_hidden_check_uses_a_synthetic_request_in_an_isolated_profile(self):
         def inspect(home, check):
             self.assertTrue(check)
-            self.assertEqual(home, Path(os.environ["LOCALAPPDATA"]))
+            self.assertEqual(home, Path(os.environ["LOCALAPPDATA" if sys.platform == "win32" else "HOME"]))
             with desktop_server(home, self.page) as server:
                 data = json.loads(server.read_sessions(1))
             self.assertEqual([r["requested"] for r in data["rows"]], ["selfcheck-model"])
@@ -269,19 +340,29 @@ class DesktopTests(unittest.TestCase):
 
         def inspect(tools, key):
             inspected.append(tools.server.monitor.home)
-            self.assertEqual(inspected[0], Path(os.environ["LOCALAPPDATA"]))
+            self.assertEqual(inspected[0], Path(os.environ["LOCALAPPDATA" if sys.platform == "win32" else "HOME"]))
             return original(tools, key)
+
+        popen = subprocess.Popen
+
+        def decoder_only(command, **kwargs):
+            self.assertEqual(sys.platform, "linux")
+            self.assertEqual(command, ["/usr/bin/zstd", "-qdc"])
+            return popen(command, **kwargs)
 
         original = SessionTools.records
         with patch.object(sys, "argv", ["CodexDetective.exe", "--check-package"]), \
              patch("tokki.ctypes.windll", create=True), patch("tokki.run") as run, \
-             patch("tokki.codex_home") as profile, patch("subprocess.Popen") as start, \
+             patch("tokki.codex_home") as profile, patch("subprocess.Popen", side_effect=decoder_only) as start, \
              patch("tokki.desktop_server", side_effect=lambda home: desktop_server(home, self.page)), \
              patch.object(SessionTools, "records", inspect):
             self.assertEqual(main(), 0)
         profile.assert_not_called()
         run.assert_not_called()
-        start.assert_not_called()
+        if sys.platform == "linux":
+            self.assertLessEqual(start.call_count, 1)
+        else:
+            start.assert_not_called()
         self.assertEqual(len(inspected), 1)
         self.assertFalse(inspected[0].exists())
 

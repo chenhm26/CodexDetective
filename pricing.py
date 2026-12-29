@@ -40,6 +40,16 @@ def batch_usd(call):
 PRICE_TOTAL = "count(nano) AS priced, sum(nano)/1e9 AS usd"
 
 
+def priced_rows(source):
+    """Apply the same rates to a measured view or an individual source query."""
+    return f"""SELECT b.*,
+               (b.inputs-b.cached-b.writes)*r.fresh+b.cached*r.read+
+               b.tokens*r.output+b.writes*r.write AS nano,
+               (b.inputs-b.cached)*r.ci+b.cached*r.cr+b.tokens*r.co AS credit_units
+        FROM {source} b
+        LEFT JOIN api_rates r ON r.model=b.requested AND r.long=(b.inputs>{LIMIT})"""
+
+
 def prepare_prices(db):
     """A connection-local view also prices batches saved by older versions."""
     if db.execute("SELECT 1 FROM sqlite_temp_master WHERE name='priced_batches'").fetchone():
@@ -52,10 +62,4 @@ def prepare_prices(db):
                for m,prices in CATALOG["models"].items()}
     db.executemany("INSERT INTO api_rates VALUES(?,?,?,?,?,?,?,?,?)",
                    [(*key,*prices,*credits[key[0]]) for key,prices in RATES.items()])
-    db.execute(f"""CREATE TEMP VIEW priced_batches AS
-        SELECT b.*,
-               (b.inputs-b.cached-b.writes)*r.fresh+b.cached*r.read+
-               b.tokens*r.output+b.writes*r.write AS nano,
-               (b.inputs-b.cached)*r.ci+b.cached*r.cr+b.tokens*r.co AS credit_units
-        FROM measured_batches b
-        LEFT JOIN api_rates r ON r.model=b.requested AND r.long=(b.inputs>{LIMIT})""")
+    db.execute("CREATE TEMP VIEW priced_batches AS "+priced_rows("measured_batches"))

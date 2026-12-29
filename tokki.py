@@ -14,6 +14,9 @@ from pathlib import Path
 
 from codex_speed import Monitor, codex_home
 from desktop_capture import capture_directory
+from leaderboard import Leaderboard
+from monitor_settings import Preferences
+from peak_records import PeakRecords
 from preview.autosync import AutoSync
 from preview.history import History
 from preview.live import LiveServer
@@ -64,21 +67,33 @@ def desktop_server(home, page=PAGE, *, sync_root=None, preload=False, watch_rese
     tag = b'<div id="root"'
     if html.count(tag) != 1:
         raise ValueError("缺少主界面资源，请重新解压完整应用。")
-    html = html.replace(tag, tag + b' data-desktop="1"', 1)
+    flags = b' data-desktop="1"' + (b' data-activity="1" data-sync="1"' if watch_resets else b'')
+    html = html.replace(tag, tag + flags, 1)
     history = History(home,defer_setup=preload)
     with LiveServer(0, html, Monitor(home), history) as server:
+        server.preferences = Preferences(capture_directory(home))
         if b'src="./desktop.js"' in html:
             server.module = page.with_name("desktop.js.gz").read_bytes()
         thread = threading.Thread(target=server.serve_forever, args=(0.1,),
                                   name="tokki-http", daemon=True)
         warm = threading.Thread(target=server.preload,name="tokki-first-read",daemon=True) if preload else None
+        sampler = None
         thread.start()
         try:
             if sync_root is not None:
                 server.remote.sync = AutoSync(home,sync_root,fallback=capture_directory(home)/"sync")
                 history.remote_usage = RemoteHistory(home,server.remote.sync)
             if watch_resets:
-                server.resets = ResetFeed()
+                from device_sync import DeviceSync
+                profile = capture_directory(home)
+                server.resets = ResetFeed(server.preferences,DeviceSync(profile,history))
+                server.peaks = PeakRecords(profile)
+                best = server.peaks.view()
+                single = server.peaks.singles.observe([], 0)["single"]
+                server.leaderboard = Leaderboard(profile, (best["speed"], best["sessions"], single))
+                server.leaderboard.worker.start()
+                sampler = threading.Thread(target=server.sample_in_background, name="peak-monitor", daemon=True)
+                sampler.start()
             if warm:
                 warm.start()
             history.worker.start()
@@ -89,12 +104,20 @@ def desktop_server(home, page=PAGE, *, sync_root=None, preload=False, watch_rese
             yield server
         finally:
             history.stop.set()
+            if server.leaderboard:
+                server.leaderboard.stop.set()
+                server.leaderboard.wake.set()
             if server.resets:
                 server.resets.stop.set()
+                server.resets.sync.wake.set()
             if server.remote.sync:
                 server.remote.sync.stop.set()
             server.shutdown()
             thread.join()
+            if server.leaderboard and server.leaderboard.worker.is_alive():
+                server.leaderboard.worker.join(timeout=1)
+            if sampler and sampler.is_alive():
+                sampler.join(timeout=2)
             if warm and warm.is_alive():
                 warm.join(timeout=2)
             if server.remote.sync and server.remote.sync.worker.is_alive():
@@ -104,11 +127,14 @@ def desktop_server(home, page=PAGE, *, sync_root=None, preload=False, watch_rese
 
 
 def run(home, check=False):
-    if sys.platform == "darwin":
-        from macos.host import instance as mac_instance
-        from macos.window import show
+    if sys.platform in ("darwin", "linux"):
+        from desktop_instance import instance
+        if sys.platform == "linux":
+            from linux.window import show
+        else:
+            from macos.window import show
         profile = capture_directory(home)
-        with mac_instance(profile) as primary:
+        with instance(profile) as primary:
             if primary:
                 with desktop_server(home, sync_root=None if check else profile / "sync",
                                     preload=not check, watch_resets=not check) as server:
@@ -135,7 +161,7 @@ def check_package(home):
     sample = home/"sample.jsonl.zst"
     sample.write_bytes(bytes.fromhex("28 b5 2f fd 20 03 19 00 00 7b 7d 0a"))
     with open_rollout(sample) as stream:
-        if stream.read()!=b"{}\n":
+        if stream.readline()!=b"{}\n" or stream.readline():
             raise RuntimeError("无法解压模拟历史日志")
     with desktop_server(home) as server:
         data = json.loads(server.read_sessions(1))
@@ -148,18 +174,22 @@ def check_package(home):
 
 @contextmanager
 def isolated_profile():
-    key = "HOME" if sys.platform == "darwin" else "LOCALAPPDATA"
-    original = os.environ.get(key)
+    keys = ["LOCALAPPDATA"] if sys.platform == "win32" else ["HOME"]
+    if sys.platform == "linux":
+        keys += ["XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"]
+    original = {key: os.environ.get(key) for key in keys}
     with tempfile.TemporaryDirectory(prefix="Tokki-check-", ignore_cleanup_errors=True) as temp:
         home = Path(temp).resolve()
-        os.environ[key] = str(home)
+        for key in keys:
+            os.environ[key] = str(home / key) if key.startswith("XDG_") else str(home)
         try:
             yield home
         finally:
-            if original is None:
-                del os.environ[key]
-            else:
-                os.environ[key] = original
+            for key, value in original.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
 
 
 def self_check(*, package_only=False):
@@ -200,15 +230,19 @@ def main():
             feed = ResetFeed()
             feed.refresh(time.time())
             return 0 if feed.view(time.time())["state"]=="ok" else 1
-        if sys.platform != "darwin":
+        if sys.platform == "win32":
             ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
         if check:
-            if sys.platform != "darwin" and getattr(sys, "frozen", False) and ctypes.windll.kernel32.GetConsoleWindow():
+            if sys.platform == "win32" and getattr(sys, "frozen", False) and ctypes.windll.kernel32.GetConsoleWindow():
                 raise RuntimeError("桌面程序不应附加控制台")
             self_check(package_only=package_only)
         else:
             run(codex_home())
     except Exception as exc:
+        if sys.platform == "linux" and not check:
+            from linux.window import show_error
+            show_error(TITLE, exc)
+            return 1
         if sys.platform == "darwin" and not check and getattr(sys, "frozen", False):
             from AppKit import NSAlert
             alert = NSAlert.alloc().init()

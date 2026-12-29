@@ -15,6 +15,10 @@ on:
         description: SHA-256 of the locally verified Apple silicon DMG
         required: true
         type: string
+      deb_sha256:
+        description: SHA-256 of the locally verified Linux amd64 DEB
+        required: true
+        type: string
 
 permissions: {}
 
@@ -31,18 +35,23 @@ jobs:
       TAG: ${{ inputs.tag }}
       CHECKSUMS_SHA256: ${{ inputs.checksums_sha256 }}
       DMG_SHA256: ${{ inputs.dmg_sha256 }}
+      DEB_SHA256: ${{ inputs.deb_sha256 }}
     steps:
-      - name: Fetch Windows and macOS release files
+      - name: Fetch Windows, macOS and Linux release files
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           if ($env:TAG -cnotmatch '\Av[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}\z' -or
               $env:CHECKSUMS_SHA256 -notmatch '\A[0-9a-f]{64}\z' -or
-              $env:DMG_SHA256 -notmatch '\A[0-9a-f]{64}\z') { throw 'Invalid tag or digest' }
-          $base = "CodexDetective-$($env:TAG.Substring(1))-macOS-arm64"
-          gh release download $env:TAG --repo $env:GITHUB_REPOSITORY --pattern SHA256SUMS.txt --pattern CodexDetective-Setup-x64.exe --pattern CodexDetective-Windows-x64.zip --pattern "$base.dmg" --pattern "$base.dmg.sha256"
+              $env:DMG_SHA256 -notmatch '\A[0-9a-f]{64}\z' -or
+              $env:DEB_SHA256 -notmatch '\A[0-9a-f]{64}\z') { throw 'Invalid tag or digest' }
+          $base = "CodexDetective-$($env:TAG.Substring(1))"
+          gh release download $env:TAG --repo $env:GITHUB_REPOSITORY `
+            --pattern SHA256SUMS.txt --pattern CodexDetective-Setup-x64.exe --pattern CodexDetective-Windows-x64.zip `
+            --pattern "$base-macOS-arm64.dmg" --pattern "$base-macOS-arm64.dmg.sha256" `
+            --pattern "$base-Linux-amd64.deb" --pattern "$base-Linux-amd64.deb.sha256"
 
-      - name: Verify all five release files
+      - name: Verify all seven release files
         run: |
           $ErrorActionPreference = 'Stop'
           if ((Get-FileHash -LiteralPath SHA256SUMS.txt).Hash -ne $env:CHECKSUMS_SHA256) {
@@ -53,13 +62,17 @@ jobs:
             $digest = (Get-FileHash -LiteralPath $name).Hash
             if ("$digest  $name" -notin $lines) { throw "Checksum mismatch for $name" }
           }
-          $dmg = "CodexDetective-$($env:TAG.Substring(1))-macOS-arm64.dmg"
-          $digest = (Get-FileHash -LiteralPath $dmg).Hash
-          $sidecar = (Get-Content -LiteralPath "$dmg.sha256" -Raw).TrimEnd()
-          if ($digest -ne $env:DMG_SHA256 -or $sidecar -cne "$($digest.ToLowerInvariant())  $dmg") {
-            throw 'Mac disk image or its checksum differs from the verified build'
+          function Assert-ReleasePackage([string]$name, [string]$expected) {
+            $digest = (Get-FileHash -LiteralPath $name).Hash
+            $sidecar = (Get-Content -LiteralPath "$name.sha256" -Raw).TrimEnd()
+            if ($digest -ne $expected -or $sidecar -cne "$($digest.ToLowerInvariant())  $name") {
+              throw "$name or its checksum differs from the verified build"
+            }
           }
-          Write-Host "PASS: Windows installer, portable ZIP, Apple silicon DMG and both checksum files for $env:TAG"
+          $base = "CodexDetective-$($env:TAG.Substring(1))"
+          Assert-ReleasePackage "$base-macOS-arm64.dmg" $env:DMG_SHA256
+          Assert-ReleasePackage "$base-Linux-amd64.deb" $env:DEB_SHA256
+          Write-Host "PASS: Windows installer, portable ZIP, Apple silicon DMG, Linux amd64 DEB and three checksum files for $env:TAG"
 
       - name: Install, repair and uninstall on Windows
         run: |

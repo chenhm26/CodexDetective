@@ -63,7 +63,8 @@ export function ExportReport({data,live,period}) {
 export function Insights({data,daily}) {
   const {days=[],models=[]}=data.analysis??{}
   const alerts=data.alerts??[]
-  if(!(daily?days:models).length) return <div className="empty">该时段暂无可分析的回报</div>
+  const empty=<div className="empty">该时段暂无可分析的回报</div>
+  if(daily&&!days.length) return empty
   if(daily) return <table className="insights daily">
     <thead><tr>{['日期','请求模型','批次','输出 tokens','已核对','有差异','API 等值'].map(label=><th key={label}>{label}</th>)}</tr></thead>
     <tbody>{days.map(d=>{
@@ -87,13 +88,14 @@ export function Insights({data,daily}) {
         {!alerts.length&&data.compared?.slice(0,2).map((a,i)=><p key={i}>{a.model} · {a.effort} · {a.length} tokens
           最近两组中位数 {a.previous}、{a.recent} tok/s，历史 {a.baseline} tok/s。</p>)}
         <details><summary>如何判断降速</summary>
+          今日复查仅使用本机记录，切换统计时段不影响结果。
           按请求模型、推理档位和输出长度分组。过去 14 个完整自然日需至少 30 批且跨 3 天。
           今天最近两组各 10 批的中位速度均低于历史中位数的 70% 才提醒。缺少档位或样本时跳过。
           工具等待也可能影响速度，降速无法证明更换了模型。
         </details>
       </div>
     </section>
-    <table className="insights performance">
+    {!models.length?empty:<table className="insights performance">
       <thead><tr>{['请求模型','计时批次','中位 tok/s','平均 tok/s','峰值 tok/s','输出 / API 等值','核对差异'].map(label=><th key={label}>{label}</th>)}</tr></thead>
       <tbody>{models.map(m=><tr key={m.model}>
         <td title={m.model}>{m.model}</td><td data-label="计时批次">{count(m.timed)}</td>
@@ -102,6 +104,6 @@ export function Insights({data,daily}) {
         <td data-label="输出 / 费用" className="with-cost">{count(m.tokens)}<Fee row={m}/></td>
         <td data-label="核对差异" className={m.diff?'warning':''}>{m.checked?count(m.diff)+' / '+count(m.checked):'暂无证据'}</td>
       </tr>)}</tbody>
-    </table>
+    </table>}
   </>
 }

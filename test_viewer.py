@@ -12,6 +12,7 @@ from unittest.mock import Mock, patch
 
 from codex_speed import Monitor, Session
 from desktop_actions import DesktopActions, parse_request
+from peak_records import PeakRecords
 from preview.history import digest
 from preview.live import LiveServer
 from test_audit import sample, response
@@ -75,6 +76,214 @@ class ViewerTests(unittest.TestCase):
         self.monitor.refresh.assert_called_once_with(20, 1)
         self.refresh(21)
         self.assertEqual(self.monitor.refresh.call_count, 2)
+
+    def test_two_readers_share_an_update_without_mixing_full_and_compact_rows(self):
+        self.session.feed(sample(5, "req"))
+        first = self.refresh(6)
+        self.session.feed(sample(7, "req"))
+        with patch("preview.live.time.time", return_value=8):
+            def poll(compact):
+                return self.server.read_sessions(1, first["revision"], compact=compact)
+            compressed = poll(True)
+            self.assertIs(poll(True), compressed)
+            delta = json.loads(compressed)
+            self.assertEqual(delta["rows"][0]["keepRecent"], 1)
+            legacy = json.loads(poll(False))
+            self.assertEqual(legacy["base"], first["revision"])
+            self.assertNotIn("keepRecent", legacy["rows"][0])
+            self.assertEqual(len(legacy["rows"][0]["recent"]), 2)
+            complete = json.loads(self.server.read_sessions(1))
+            self.assertNotIn("base", complete)
+            self.assertEqual(complete["rows"], legacy["rows"])
+            with patch("preview.live.json.dumps", side_effect=AssertionError("repeated encoding")):
+                self.assertEqual(poll(True), compressed)
+            unchanged = json.loads(self.server.read_sessions(1, complete["revision"], compact=True))
+            self.assertEqual(unchanged["base"], unchanged["revision"])
+            self.assertEqual((unchanged["rows"], unchanged["order"]), ([], [self.key]))
+        self.assertEqual(self.monitor.refresh.call_count, 2)
+
+    def test_cached_update_after_background_or_full_refresh_keeps_order_and_drops_old_bases(self):
+        self.session.feed(sample(5, "req"))
+        other = Session("other")
+        self.monitor.sessions[other.thread] = other
+        first = self.refresh(6)
+        self.monitor.sessions.pop(other.thread)
+        self.monitor.reports.add_response(response("5", "returned"))
+        with patch("preview.live.time.time", return_value=7):
+            with patch("preview.live.json.dumps", side_effect=AssertionError("encoded in tray")):
+                self.server.read_sessions(1, background=True)
+            delta = json.loads(self.server.read_sessions(1, first["revision"], compact=True))
+        self.assertEqual(delta["base"], first["revision"])
+        self.assertEqual(delta["order"], [self.key])
+        self.assertEqual(delta["rows"][0]["status"], "名称不同")
+        self.assertNotIn("keepRecent", delta["rows"][0])
+        second = self.refresh(8)
+        with patch("preview.live.time.time", return_value=8.2):
+            reply = json.loads(self.server.read_sessions(1, delta["revision"], compact=True))
+            self.assertEqual((reply["base"], reply["rows"]), (delta["revision"], []))
+            for base in (first["revision"], "unrelated"):
+                self.assertEqual(json.loads(self.server.read_sessions(1, base, compact=True)), second)
+            self.assertNotIn("base", json.loads(self.server.read_sessions(24, delta["revision"])))
+            self.server.cache.clear()
+            self.assertNotIn("base", json.loads(self.server.read_sessions(1, delta["revision"])))
+
+    def test_incremental_refresh_sends_changed_rows_and_expires_old_samples(self):
+        self.session.feed(sample(5, "requested"))
+        self.monitor.sessions["other"] = Session("other")
+        first = self.refresh(10)
+        def change(now, previous, hours=1):
+            with patch("preview.live.time.time", return_value=now):
+                return json.loads(self.server.read_sessions(hours, previous["revision"]))
+
+        with patch.object(self.monitor.reports, "compare", wraps=self.monitor.reports.compare) as compare:
+            steady = change(11, first)
+            self.assertEqual((steady["base"], steady["rows"], steady["time"]), (first["revision"], [], 11))
+            self.assertEqual(steady["order"], [r["key"] for r in first["rows"]])
+            compare.assert_not_called()
+        self.monitor.sessions.pop("other")
+        self.monitor.reports.add_response(response("5", "different"))
+        updated = change(12, steady)
+        self.assertEqual(updated["order"], [self.key])
+        self.assertEqual(updated["rows"][0]["status"], "名称不同")
+        expired = change(65, updated)
+        self.assertEqual(expired["rows"][0]["minute_tokens"], 0)
+        for full in (change(66, first), change(67, expired, 24), self.refresh(68)):
+            self.assertNotIn("base", full)
+            self.assertEqual(full["rows"][0]["status"], "名称不同")
+
+    def test_only_new_and_corrected_batches_need_a_fresh_comparison(self):
+        for i in range(2,32):
+            self.session.feed(sample(i,"requested"))
+        self.refresh(32)
+        reports = self.monitor.reports
+        with patch.object(reports,"compare",wraps=reports.compare) as compare:
+            reports.add_response(response("15","other"))
+            self.session.feed(sample(32,"requested"))
+            current = self.refresh(33)["rows"][0]["recent"]
+            self.assertEqual([c.args[0].response for c in compare.call_args_list], ["15","32"])
+            self.assertEqual(current[12]["status"],"名称不同")
+            self.monitor.sessions.clear()
+            self.refresh(34)
+            self.assertFalse(self.server.recent)
+
+    def test_minute_rechecks_only_new_or_corrected_batches_beyond_the_chart(self):
+        self.server.peaks = PeakRecords(self.home / "peaks")
+        self.server.leaderboard = Mock()
+        for i in range(1, 41):
+            self.session.feed(sample(i, "req"))
+        first = self.refresh(41)
+        self.assertEqual(len(first["rows"][0]["recent"]), 30)
+        reports = self.monitor.reports
+        with patch.object(reports, "compare", wraps=reports.compare) as compare:
+            reports.add_response(response("elsewhere", "unrelated"))
+            self.assertEqual(self.refresh(42)["peaks"], first["peaks"])
+            compare.assert_not_called()
+            reports.add_response(response("3", "corrected"))
+            reports.add_response(response("25", "corrected"))
+            updated = self.refresh(43)
+            self.assertCountEqual([c.args[0].response for c in compare.call_args_list], ["3", "25"])
+            self.assertEqual(updated["peaks"]["singleModel"], {"name":"corrected / req","source":"mixed"})
+            self.assertEqual(updated["peaks"]["singleAt"], 41)
+            compare.reset_mock()
+            self.session.feed(sample(44, "req"))
+            self.assertEqual(self.refresh(44)["rows"][0]["minute_tokens"], 4100)
+            self.assertEqual([c.args[0].response for c in compare.call_args_list], ["44"])
+            compare.reset_mock()
+            self.assertEqual(self.refresh(62)["rows"][0]["minute_tokens"], 3900)
+            compare.assert_not_called()
+        self.monitor.sessions.clear()
+        self.refresh(63)
+        self.assertFalse(self.server.recent)
+
+    def test_chart_and_full_minute_compute_one_receipt_per_response(self):
+        self.server.peaks = PeakRecords(self.home / "peaks")
+        self.server.leaderboard = Mock()
+        for i in range(1, 41):
+            self.session.feed(sample(i, "req"))
+        captured = self.monitor.reports.captured
+        captured[digest("2")] = frozenset({("actual", "WS response.model")})
+        captured[digest("40")] = frozenset({("actual", "SSE response.model")})
+        with patch("model_audit.hashlib.sha256", wraps=hashlib.sha256) as hashed:
+            result = self.refresh(41)
+        self.assertEqual(result["rows"][0]["reported"], "actual")
+        self.assertEqual(result["peaks"]["singleModel"]["name"], "actual / req")
+        receipts = [c.args[0] for c in hashed.call_args_list if c.args and c.args[0].isdigit()]
+        self.assertCountEqual(receipts, [str(i).encode() for i in range(1, 41)])
+
+    def test_compact_trend_slides_then_restores_late_corrections_and_full_views(self):
+        for i in range(2,32):
+            self.session.feed(sample(i,"requested"))
+        first = self.refresh(32)
+        def change(now, previous):
+            with patch("preview.live.time.time",return_value=now):
+                return json.loads(self.server.read_sessions(1,previous["revision"],compact=True))
+
+        self.session.feed(sample(32,"requested"))
+        delta = change(33,first)
+        row = delta["rows"][0]
+        self.assertEqual((row["keepRecent"],[c["at"] for c in row["recent"]]),(29,[32]))
+        full = self.refresh(33)["rows"][0]
+        self.assertNotIn("keepRecent",full)
+        self.assertEqual(first["rows"][0]["recent"][-29:]+row["recent"],full["recent"])
+        self.monitor.reports.add_response(response("15","other"))
+        corrected = change(34,delta)
+        self.assertNotIn("keepRecent",corrected["rows"][0])
+        self.assertEqual(corrected["rows"][0]["recent"][12]["status"],"名称不同")
+        expired = change(95,corrected)["rows"][0]
+        self.assertEqual((expired["keepRecent"],expired["recent"],expired["rate"]),(30,[],0))
+        restored = change(96,first)
+        self.assertNotIn("base",restored)
+        self.assertEqual(len(restored["rows"][0]["recent"]),30)
+
+    def test_reused_remote_trend_cannot_inherit_local_response_evidence(self):
+        self.session.feed(sample(5,"requested"))
+        self.monitor.reports.add_response(response("5","requested"))
+        self.assertEqual(self.refresh(10)["rows"][0]["status"],"同名")
+        self.monitor.sessions.clear()
+        self.session.activity_at = 11
+        remote = [(self.session,"远程 A",11,False)]
+        with patch.object(self.server.remote,"read",return_value=remote):
+            self.assertEqual(self.refresh(11)["rows"][0]["status"],"未采集")
+            with patch("preview.live.audit",side_effect=AssertionError("unchanged batch")):
+                self.assertEqual(self.refresh(12)["rows"][0]["status"],"未采集")
+            remote.clear()
+            self.assertEqual(self.refresh(13)["rows"],[])
+            self.assertFalse(self.server.recent)
+        self.monitor.sessions["abc"] = self.session
+        self.assertEqual(self.refresh(14)["rows"][0]["status"],"同名")
+
+    def test_late_capture_rechecks_a_previous_batch_without_new_output(self):
+        self.session.feed(sample(5, "requested"))
+        self.session.feed(sample(6, "requested"))
+        self.refresh()
+        folder = self.home / "capture"
+        folder.mkdir()
+        record = {"sha256":hashlib.sha256(b"5").hexdigest(), "protocol":"WS"}
+        log = folder / "evidence.jsonl"
+        for now, expected in [(21, "未返回模型"), (22, "同名")]:
+            with log.open("a") as stream:
+                stream.write(json.dumps(record)+"\n")
+            self.monitor.reports.read_capture(folder, now)
+            recent = self.refresh(now)["rows"][0]["recent"]
+            self.assertEqual([r["status"] for r in recent], [expected, "未采集"])
+            record["model"] = "requested"
+
+    def test_one_reply_does_not_invalidate_other_sessions_or_repeat_identical_checks(self):
+        self.session.feed(sample(5, "requested"))
+        other = Session("other")
+        other.feed(sample(6,"model").replace(b'"abc"',b'"other"'))
+        self.monitor.sessions[other.thread] = other
+        self.refresh()
+        reports = self.monitor.reports
+        with patch.object(reports,"compare",wraps=reports.compare) as compare:
+            reports.add_response(response("5","requested"))
+            self.assertEqual(self.refresh(21)["rows"][0]["status"],"同名")
+            self.assertEqual([c.args[0].response for c in compare.call_args_list],["5"])
+            compare.reset_mock()
+            reports.add_response(response("5","requested"))
+            reports.add_response(response("unrelated","requested"))
+            self.refresh(22)
+            compare.assert_not_called()
 
     def test_old_batch_is_labelled_as_stale_and_minute_rate_falls_to_zero(self):
         self.session.feed(event(6, "task_started", turn_id="t1"))

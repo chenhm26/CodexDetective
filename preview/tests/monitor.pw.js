@@ -17,7 +17,7 @@ async page=>{
   const row={key:'a'.repeat(16),name:'任务甲',project:'小飞机',rate:10,at:now-2,startedAt:now-60,
     minute_tokens:600,total:800,model:'demo',requested:'demo',reported:'未采集',status:'未采集',finished:false,recent:[]}
   const rows=[row,{...row,key:'b'.repeat(16),name:'任务乙',project:'演示',rate:6,minute_tokens:360},
-    {...row,key:'c'.repeat(16),name:'远端',project:'远程项目',origin:'remote-control',device:'远程 A'}]
+    {...row,key:'c'.repeat(16),name:'远端',project:'远程项目',origin:'remote-control',device:'远程 A',rate:8,minute_tokens:480}]
   let time=now
   const meter={minutes:300,at:time,used:92,plan:'pro',identified:true}
   await page.route(sessions,r=>r.fulfill({json:{rows,time,meter,alerts:[{model:'demo',length:'1–255',effort:'high'}]}}))
@@ -33,6 +33,34 @@ async page=>{
     await search.fill('飞机')
     await page.waitForFunction(()=>document.querySelector('.dial b')?.textContent==='10.0')
     await search.fill('')
+    await click('任务甲')
+    await click('跟随选中')
+    await page.keyboard.press('Control+f')
+    if(!await search.evaluate(el=>el===document.activeElement))throw Error('找不到搜索焦点')
+    await search.fill('远程 项目')
+    await page.getByLabel('按设备筛选').selectOption('remote')
+    if(await page.locator('.sessions tbody tr').count()!==1)throw Error('跨字段筛选')
+    if(await page.locator('.current h2').textContent()!=='任务甲')throw Error('筛选更换了跟随目标')
+    await click('显示跟随会话')
+    if(!await button('任务甲').evaluate(el=>el===document.activeElement))throw Error('未定位到跟随会话')
+    await page.getByLabel('按设备筛选').selectOption('remote')
+    await search.fill('远程 项目')
+    await search.press('ArrowDown')
+    if(!await button('远程 A 远端').evaluate(el=>el===document.activeElement))throw Error('方向键定位失败')
+    await page.keyboard.press('Enter')
+    if(await page.locator('.dial b').textContent()!=='8.0')throw Error('键盘切换任务失败')
+    await search.press('Escape')
+    if(await search.inputValue()!==''||await page.getByLabel('按设备筛选').inputValue()!=='remote')
+      throw Error('清除搜索应保留设备范围')
+    await page.getByLabel('按设备筛选').selectOption('local')
+    await search.press('ArrowDown')
+    await page.keyboard.press('ArrowDown')
+    if(!await button('任务甲').evaluate(el=>el===document.activeElement))throw Error('收藏行之后的键盘定位失败')
+    await page.keyboard.press('ArrowUp')
+    await page.keyboard.press('Enter')
+    if(await page.locator('.dial b').textContent()!=='6.0')throw Error('收藏行键盘定位失败')
+    await page.getByLabel('按设备筛选').selectOption('')
+    await click('全部会话')
     await click('远程 A 远端')
     await click('请求明细')
     await click('留在实时监控')

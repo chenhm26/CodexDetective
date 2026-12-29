@@ -21,7 +21,8 @@ probe = """(() => {
     if (!window.pinning) { window.pinning = true; find('.pin-tool').click() }
   } else if (window.guideChecked) find('.desktop-tools')?.click()
   else if (find('.capture-guide')) {
-    if (!find('.capture-guide').textContent.includes('⌘Q')) return
+    const linux = find('#root').dataset.platform === 'linux'
+    if (!find('.capture-guide').textContent.includes(linux ? '导入回包' : '⌘Q')) return
     window.guideChecked = true
     find('.tool-close').click()
   } else find('.capture-entry')?.click()

@@ -2,6 +2,7 @@ import hashlib
 import json
 import os
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -32,6 +33,16 @@ class CaptureTests(unittest.TestCase):
         self.file.write_bytes(self.record("resp_unrelated"))
         self.assertEqual(self.read().status, "未知")
 
+    def test_bad_capture_lines_do_not_delay_later_evidence_or_consume_an_unfinished_line(self):
+        line = self.record(model="requested")
+        self.file.write_bytes(b'{\n[]\n{"sha256":[],"protocol":"WS"}\n'+line+self.record()[:-2])
+        with self.assertRaisesRegex(ValueError,"3"):
+            self.read()
+        self.assertEqual(self.reports.compare(self.call).status,"同名")
+        with self.file.open("ab") as stream:
+            stream.write(self.record()[-2:])
+        self.assertEqual(self.read().status,"回报有差异")
+
     def test_partial_write_followed_by_automatic_match(self):
         line = self.record()
         self.file.write_bytes(line[:-3])
@@ -43,6 +54,109 @@ class CaptureTests(unittest.TestCase):
                          ("returned", "名称不同", "WS response.model"))
         self.assertEqual(self.read(), result)
 
+    def test_same_name_replacement_preserving_time_checks_the_new_file_from_start(self):
+        self.file.write_bytes(self.record("resp_old"))
+        self.read()
+        stamp = self.file.stat().st_mtime_ns
+        for suffix, model in ((b"", "returned"), (self.record("resp_tail"), "different")):
+            with self.subTest(model=model):
+                fresh = self.folder / "new.tmp"
+                fresh.write_bytes(self.record(model=model) + suffix)
+                os.utime(fresh, ns=(stamp, stamp))
+                fresh.replace(self.file)
+                self.assertIn(model, self.read().reported)
+        self.assertEqual(self.reports.compare_response("resp_old", "returned").status, "同名")
+
+    def test_same_length_rewrite_and_removal_update_the_cursor(self):
+        self.file.write_bytes(self.record("resp_old"))
+        self.read()
+        stamp = self.file.stat().st_mtime + 5
+        self.file.write_bytes(self.record())
+        os.utime(self.file, (stamp, stamp))
+        self.assertEqual(self.read().reported, "returned")
+        self.file.unlink()
+        self.assertEqual(self.read().reported, "returned")
+        self.assertFalse(self.reports.offsets)
+
+    def test_unchanged_partial_record_is_not_reopened_and_resumes_once(self):
+        self.file.write_bytes(self.record("old") + self.record()[:-1])
+        self.assertEqual(self.read().status, "未知")
+        self.reports.changed.clear()
+        with patch("pathlib.Path.open", side_effect=AssertionError("reopened partial capture")):
+            self.assertEqual(self.read().status, "未知")
+        with self.file.open("ab") as stream:
+            stream.write(b"\n")
+        with patch("model_audit.json.loads", wraps=json.loads) as parse:
+            self.assertEqual(self.read().reported, "returned")
+            self.assertEqual(parse.call_count, 1)
+        self.assertEqual(self.reports.changed, {hashlib.sha256(b"resp_123").hexdigest()})
+
+    def test_active_only_check_ignores_directories_and_never_reads_captures(self):
+        (self.folder / "invalid.active").mkdir()
+        (self.folder / "invalid.jsonl").mkdir()
+        self.file.write_bytes(self.record())
+        self.reports.check_active(self.folder, time.time())
+        self.assertFalse(self.reports.active)
+        self.assertFalse(self.reports.captured)
+        self.assertEqual(self.read().reported, "returned")
+
+    def test_a_read_error_does_not_block_the_next_file_or_prevent_retry(self):
+        for name in ("a.jsonl", "b.jsonl"):
+            (self.folder / name).write_bytes(self.record(name))
+        original = Path.open
+        failed = []
+        def fail_once(path, *args, **kwargs):
+            if not failed:
+                failed.append(path.name)
+                raise PermissionError("busy")
+            return original(path, *args, **kwargs)
+        with patch.object(Path, "open", fail_once), self.assertRaisesRegex(OSError, "busy"):
+            self.read()
+        self.assertEqual(len(self.reports.captured), 1)
+        self.read()
+        self.assertEqual(len(self.reports.captured), 2)
+
+    def test_delayed_open_does_not_serialize_other_files_or_lose_conflicts(self):
+        for i in range(10):
+            (self.folder / f"{i}.jsonl").write_bytes(self.record(model=f"model-{i}"))
+        original = Path.open
+        ready = threading.Event()
+        opened = []
+        lock = threading.Lock()
+        def open_file(path, *args, **kwargs):
+            with lock:
+                opened.append(original(path, *args, **kwargs))
+                stream = opened[-1]
+                if len(opened) > 1:
+                    ready.set()
+            self.assertTrue(ready.wait(2), "another file should open during the wait")
+            return stream
+        try:
+            with patch.object(Path, "open", open_file):
+                result = self.read()
+            self.assertTrue(all(stream.closed for stream in opened))
+            self.assertEqual(result.reported, " / ".join(f"model-{i}" for i in range(10)))
+        finally:
+            for stream in opened:
+                stream.close()
+
+    def test_file_swapped_between_scan_and_open_is_retried_without_committing_the_cursor(self):
+        self.file.write_bytes(self.record("old"))
+        other = self.folder / "good.jsonl"
+        other.write_bytes(self.record("good"))
+        fresh = self.folder / "new.tmp"
+        fresh.write_bytes(self.record())
+        original = Path.open
+        def swap(path, *args, **kwargs):
+            if path == self.file:
+                fresh.replace(path)
+            return original(path, *args, **kwargs)
+        with patch.object(Path, "open", swap), self.assertRaisesRegex(OSError, "changed"):
+            self.read()
+        self.assertEqual(self.reports.compare_response("good", "returned").status, "同名")
+        self.assertEqual(self.reports.compare(self.call).status, "未知")
+        self.assertEqual(self.read().reported, "returned")
+
     def test_matching_response_missing_its_model_is_distinct_from_no_capture(self):
         self.file.write_bytes(self.record(model=None))
         self.assertEqual(self.read().status, "未返回模型")
@@ -50,10 +164,54 @@ class CaptureTests(unittest.TestCase):
             file.write(self.record(model="requested", protocol="SSE"))
         self.assertEqual(self.read().status, "同名")
 
+    def test_first_scan_shares_equal_evidence_and_readers_diverge_on_new_fields(self):
+        self.file.write_bytes(self.record() + self.record("another") + self.record("empty", model=None))
+        self.read()
+        live = self.reports.copy_for_live()
+        key = hashlib.sha256(b"resp_123").hexdigest()
+        other = hashlib.sha256(b"another").hexdigest()
+        self.assertIs(live.captured[key], self.reports.captured[other])
+        self.assertFalse(live.changed)
+        self.assertEqual(live.compare_response("empty", "req").status, "未返回模型")
+        with self.file.open("ab") as stream:
+            stream.write(self.record() + self.record(model="other", protocol="SSE"))
+        live.read_capture(self.folder, time.time())
+        self.assertEqual(live.changed, {key})
+        self.assertEqual(live.compare(self.call).status, "回报有差异")
+        self.assertEqual(live.compare_response("another", "returned").status, "同名")
+        self.assertEqual(self.reports.compare(self.call).reported, "returned")
+        self.assertEqual(self.read(), live.compare(self.call))
+        live.changed.clear()
+        with self.file.open("ab") as stream:
+            stream.write(self.record(model="other", protocol="SSE"))
+        live.read_capture(self.folder, time.time())
+        self.assertFalse(live.changed)
+
     def test_differing_fields_across_files_are_visible(self):
         self.file.write_bytes(self.record(model="requested"))
         (self.folder / "123-2.jsonl").write_bytes(self.record(model="other"))
         self.assertEqual(self.read().status, "回报有差异")
+
+    def test_repeated_body_and_header_share_the_pair_but_keep_source_and_protocol(self):
+        keys = [hashlib.sha256(rid.encode()).hexdigest() for rid in ("resp_123", "other", "sse", "empty")]
+        rows = [dict(sha256=key, protocol="SSE" if i == 2 else "WS", model="returned", header="second")
+                for i, key in enumerate(keys)]
+        rows[-1].update(model=["not-a-name"], header={"bad":"field"})
+        self.file.write_bytes(b"".join((json.dumps(row) + "\n").encode() for row in rows))
+        result = self.read()
+        self.assertEqual(result.status, "回报有差异")
+        self.assertEqual(result.source, "WS response.model、WS 响应头")
+        self.assertEqual(self.reports.compare_response("sse", "req").source, "SSE response.model、SSE 响应头")
+        self.assertEqual(self.reports.compare_response("empty", "req").status, "未返回模型")
+        self.assertIs(self.reports.captured[keys[0]], self.reports.captured[keys[1]])
+
+    def test_utf8_capture_and_bom_records_resume_after_invalid_text(self):
+        self.file.write_bytes(self.record() + b'{"model":"\xff"}\n' +
+                              b"\xef\xbb\xbf" + self.record("other"))
+        with self.assertRaisesRegex(ValueError, "1 invalid"):
+            self.read()
+        self.assertEqual(self.read().reported, "returned")
+        self.assertEqual(self.reports.compare_response("other", "returned").status, "同名")
 
     def test_stale_process_marker_is_not_live(self):
         active = self.file.with_suffix(".active")
@@ -82,6 +240,8 @@ class CaptureTests(unittest.TestCase):
 
 class DesktopLaunchTests(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch("sys.platform", "win32"))
+        self.enterContext(patch.dict(os.environ, SystemRoot=os.environ.get("SystemRoot", "/fake-windows")))
         self.folder = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.app = self.folder / "official app" / "app"
         self.cli = self.app / "resources" / "codex.exe"

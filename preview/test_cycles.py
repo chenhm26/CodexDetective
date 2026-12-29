@@ -1,6 +1,7 @@
 import unittest
+from unittest.mock import patch
 
-from preview.quota import current_report, weekly_cycles
+from preview.quota import MeterHistory, current_report, weekly_cycles
 
 
 DAY = 86400
@@ -15,6 +16,34 @@ def reading(at, start, used, scope="account", short=None):
 
 
 class CycleTests(unittest.TestCase):
+    def test_repeating_readings_keep_the_latest_stamp_without_replaying_the_week(self):
+        meter = MeterHistory()
+        for t,n in [(1,0),(2,3),(3,8)]:
+            meter.add(reading(t,0,n,short=8000))
+        cycles,first = meter.refresh(0,3)
+        with patch("preview.quota.weekly_cycles",side_effect=AssertionError("replayed weekly readings")), \
+             patch("preview.quota.current_report",side_effect=AssertionError("replayed current report")):
+            for t in range(4,304):
+                meter.add(reading(t,0,8,short=8000))
+                current,report = meter.refresh(0,t)
+                self.assertEqual((current[-1]["last"],report["at"],report["windows"][0]["delta"]),(t,t,5))
+                self.assertEqual(meter.refresh(0,t+1),(current,report))
+        self.assertEqual((cycles[-1]["last"],first["at"]),(3,3))
+
+    def test_meter_matches_full_replay_for_late_corrections_reset_and_owner_changes(self):
+        meter = MeterHistory()
+        events = [(1,0,0,"A"),(2,0,4,"A"),(4,0,8,"A"),(5,0,7,"A"),(95,0,7,"A"),
+                  (96,0,9,"A"),(3,0,6,"A"),(96,0,4,"A"),(100,90,1,"A"),(101,90,1,"A"),
+                  (102,0,100,"A"),(103,0,100,"A"),(107,90,1,"B"),(110,90,1,"B")]
+        observed = {}
+        for at,start,level,scope in events:
+            observed[at] = reading(at,start,level,scope,short=8000)
+            meter.add(observed[at])
+            self.assertEqual(meter.refresh(0,120),(weekly_cycles(observed),current_report(observed)))
+        retained = {at:v for at,v in observed.items() if at>=100}
+        self.assertEqual(meter.refresh(100,150),(weekly_cycles(retained),current_report(retained)))
+        self.assertEqual(meter.refresh(200,240),([],None))
+
     def test_daily_early_resets_and_week_expiry_use_real_boundaries(self):
         starts = [DAY, 2*DAY, 3*DAY, 10*DAY]
         history = {s+120:reading(s+120, s, 1) for s in starts}

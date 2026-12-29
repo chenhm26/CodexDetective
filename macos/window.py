@@ -13,9 +13,9 @@ import WebKit as WK
 import objc
 from Foundation import NSObject, NSTimer, NSURL, NSURLRequest
 
-from desktop_actions import DesktopActions
+from desktop_actions import DesktopActions, open_external
 from macos.host import message, navigation
-from monitor_settings import NOTICES, Preferences, allowed_notice, notice_title
+from monitor_settings import NOTICES, SMALL_MINIMUM, SMALL_SIZE, allowed_notice, notice_title
 
 
 def install_menu(app):
@@ -85,7 +85,7 @@ class Delegate(NSObject):
         else:
             decide(WK.WKNavigationActionPolicyCancel)
             if policy == "external" and not host.check:
-                A.NSWorkspace.sharedWorkspace().openURL_(url)
+                open_external(target, lambda _: bool(A.NSWorkspace.sharedWorkspace().openURL_(url)), host.send)
 
     def webView_didFinishNavigation_(self, view, nav):
         if view.URL().absoluteString() == self.host.url:
@@ -134,7 +134,8 @@ class Delegate(NSObject):
             self.host.requests.append({"action": "error", "text": "无法导出报表，请重试。"})
 
     def userNotificationCenter_didReceiveNotificationResponse_withCompletionHandler_(self, center, response, done):
-        self.host.requests.append({"action": "alerts"})
+        identifier = response.notification().request().identifier()
+        self.host.requests.append({"action": "showUpdate" if identifier == "update" else "showAlerts"})
         done()
 
     def userNotificationCenter_willPresentNotification_withCompletionHandler_(self, center, notification, done):
@@ -156,7 +157,7 @@ class Window:
         self.check = check
         self.server = server
         self.url = f"http://127.0.0.1:{server.server_port}/"
-        self.prefs = Preferences(profile)
+        self.prefs = server.preferences
         self.template = server.page.replace(b' data-desktop="1"', b' data-desktop="1" data-platform="macos"', 1)
         server.page = self.prefs.embed(self.template)
         self.lock = profile / "window.lock"
@@ -213,14 +214,17 @@ class Window:
         if enabled and self.normal is None:
             self.normal = self.win.frame(), self.win.contentMinSize(), self.win.level()
             area = (self.win.screen() or A.NSScreen.mainScreen()).visibleFrame()
-            self.win.setContentMinSize_((308, 160))
-            self.win.setContentSize_((368, 192))
+            small = self.prefs.mini_settings["miniSize"] == "small"
+            self.win.setContentMinSize_(SMALL_MINIMUM if small else (308, 160))
+            self.win.setContentSize_(SMALL_SIZE if small else (368, 192))
+            self.win.setAlphaValue_(self.prefs.mini_opacity)
             frame = self.win.frame()
             self.win.setFrameOrigin_((A.NSMaxX(area) - frame.size.width - 18, area.origin.y + 18))
-            self.pin(True)
+            self.pin(self.prefs.mini_settings["miniPinned"])
         elif not enabled and self.normal is not None:
             frame, minimum, level = self.normal
             self.normal = None
+            self.win.setAlphaValue_(1.0)
             self.win.setContentMinSize_(minimum)
             self.win.setFrame_display_(frame, True)
             self.win.setLevel_(level)
@@ -261,12 +265,20 @@ class Window:
             if error:
                 self.requests.append({"action": "error", "text": "系统通知未发出。"})
         self.notifications().addNotificationRequest_withCompletionHandler_(request, finished)
+        return True
 
     def handle(self, data):
         action = data["action"]
+        if action == "sync.control":
+            if not self.check and self.server.resets and self.server.resets.sync:
+                self.send({"deviceSync":self.server.resets.sync.control(data["op"],data["code"])})
+            return
         if action == "preferences":
             previous = self.prefs.value.get("system")
             self.prefs.save(data["value"])
+            if self.normal is not None:
+                self.pin(self.prefs.mini_settings["miniPinned"])
+            self.tools.set_auto_check(not self.check and self.prefs.auto_check)
             self.server.page = self.prefs.embed(self.template)
             if not self.check and self.prefs.value["system"] and not previous:
                 self.authorize()
@@ -277,10 +289,10 @@ class Window:
         elif action == "notice":
             if not self.check:
                 self.notice(data["kind"])
-        elif action == "alerts":
+        elif action in ("showAlerts", "showUpdate"):
             self.compact(False)
             self.activate()
-            self.send({"showAlerts": True})
+            self.send({action: True})
         elif action == "report":
             with data["folder"] as folder:
                 path = select_file("report", data["name"])
@@ -307,13 +319,17 @@ class Window:
             try:
                 self.handle(data)
             except (OSError, ValueError) as exc:
-                if data["action"] in ("preferences", "denied", "report"):
+                if data["action"] == "preferences":
+                    self.send(self.prefs.save_error())
+                elif data["action"] in ("denied", "report"):
                     self.send({"monitorError": "保存失败，请检查目标文件夹的写入权限。"})
                 else:
                     self.send({"id": data.get("id"), "error": f"桌面操作失败（{type(exc).__name__}）。"})
         self.tools.tick(time.monotonic())
+        if not self.check:
+            self.prefs.notify_update(self.tools.pending_update, self.notice)
         if self.check and not self.testing:
-            from macos.selfcheck import probe
+            from desktop_selfcheck import probe
             self.testing = True
             self.web.evaluateJavaScript_completionHandler_(probe, self.checked)
 
@@ -323,7 +339,7 @@ class Window:
             self.stop("无法执行窗口自检。")
         elif result == "ready":
             if self.normal is not None or self.win.level() != A.NSFloatingWindowLevel:
-                self.stop("小窗还原或窗口置顶自检失败。")
+                self.stop("悬浮窗还原或窗口置顶自检失败。")
             else:
                 self.stop()
 

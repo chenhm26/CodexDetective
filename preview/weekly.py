@@ -2,7 +2,8 @@
 import sqlite3
 
 from preview.quota import RESET_SKEW
-from pricing import PRICE_TOTAL, prepare_prices
+from preview.usage_totals import combine
+from pricing import NANO
 
 
 SCHEMA = """
@@ -16,11 +17,10 @@ CREATE TABLE IF NOT EXISTS weekly_days(start REAL PRIMARY KEY, usageDays INTEGER
 """
 
 
-def refresh_cycles(db, cycles, since, now, changed, skipped):
+def refresh_cycles(db, cycles, since, now, changed, skipped, totals):
     """Recompute changed windows, never replace a saved week with a clipped tail."""
     db.row_factory = sqlite3.Row
     existing = {r["start"]:r for r in db.execute("SELECT * FROM weekly_usage WHERE end>?",(since,))}
-    prepared = False
     for cycle in cycles:
         start,end = cycle["start"],cycle["end"]
         if end <= since:
@@ -35,17 +35,14 @@ def refresh_cycles(db, cycles, since, now, changed, skipped):
         if saved and (start < since or (saved["last"] == cycle["last"] and
                        saved["end"] == end and changed >= end)):
             continue
-        if not prepared:
-            prepare_prices(db)
-            prepared = True
-        sums = db.execute(f"""SELECT count(DISTINCT date(at,'unixepoch','localtime')),
-            count(*),coalesce(sum(tokens),0),count(inputs),
-            sum(inputs),sum(cached),sum(writes),{PRICE_TOTAL}
-            FROM priced_batches WHERE at>=? AND at<?""",(start,min(end,now+.001))).fetchone()
+        days = totals.days(db,start,min(end,now+.001))
+        count,tokens,accounted,inputs,cached,writes,priced,nano,_ = combine(days.values())
+        usd = nano/NANO if nano is not None else None
         partial = cycle["partial"] or start < since or any(start<=t<end for t in skipped)
         db.execute("""INSERT OR REPLACE INTO weekly_usage VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                   (start,end,cycle["reset"],cycle["last"],cycle["early"],partial,*sums[1:]))
-        db.execute("INSERT OR REPLACE INTO weekly_days VALUES(?,?)",(start,sums[0]))
+                   (start,end,cycle["reset"],cycle["last"],cycle["early"],partial,count,
+                    tokens,accounted,inputs,cached,writes,priced,usd))
+        db.execute("INSERT OR REPLACE INTO weekly_days VALUES(?,?)",(start,len(days)))
 
 
 def cycle_page(db, page, size):

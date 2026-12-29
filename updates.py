@@ -7,11 +7,12 @@ import re
 import sys
 import tempfile
 import time
+import zlib
 from pathlib import Path
 from urllib.parse import urljoin, urlsplit
-from urllib.request import HTTPRedirectHandler, build_opener
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-VERSION = "0.2.24"
+VERSION = "0.2.31"
 REPOSITORY = "chenhm26/CodexDetective"
 GITHUB_LATEST = f"https://api.github.com/repos/{REPOSITORY}/releases/latest"
 INSTALLER = "CodexDetective-Setup-x64.exe"
@@ -41,11 +42,29 @@ class AssetRedirect(HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
+def decode_gzip(data, limit):
+    stream = zlib.decompressobj(wbits=16 + zlib.MAX_WBITS)
+    try:
+        decoded = stream.decompress(data, limit + 1)
+    except zlib.error as exc:
+        raise ValueError("invalid gzip response") from exc
+    if len(decoded) > limit or not stream.eof or stream.unused_data:
+        raise ValueError("invalid or oversized gzip response")
+    return decoded
+
+
 def fetch(url, limit):
     with build_opener(DirectOnly).open(url, timeout=12) as response:
         data = response.read(limit + 1)
         if len(data) > limit:
             raise ValueError("update payload too large")
+        # Only decode explicitly negotiated compression. Package downloads stay byte-exact.
+        if isinstance(url, Request) and url.get_header("Accept-encoding") == "gzip":
+            encoding = response.headers.get("Content-Encoding", "identity").lower()
+            if encoding == "gzip":
+                return decode_gzip(data, limit)
+            if encoding not in ("", "identity"):
+                raise ValueError("unexpected response encoding")
         return data
 
 
@@ -55,10 +74,16 @@ def version(value):
     return tuple(map(int, value.split(".")))
 
 
+def linux_package(tag):
+    return f"CodexDetective-{tag}-Linux-amd64.deb"
+
+
 def github_assets(info, tag, platform):
-    names = {"update.dmg": f"CodexDetective-{tag}-macOS-arm64.dmg"} if platform == "darwin" else {
-        "update.save": INSTALLER, "update.zip": PORTABLE,
-    }
+    names = {
+        "win32": {"update.save": INSTALLER, "update.zip": PORTABLE},
+        "darwin": {"update.dmg": f"CodexDetective-{tag}-macOS-arm64.dmg"},
+        "linux": {"update.deb": linux_package(tag)},
+    }.get(platform, {})
     if not isinstance(info.get("assets"), list):
         raise ValueError("missing release assets")
     assets = {}
@@ -115,6 +140,8 @@ class UpdateChannel:
             return None
         if github:
             self.assets = github_assets(info, tag, self.platform)
+        elif self.platform != "win32":
+            raise NoPackage("legacy feeds only support Windows")
         else:
             self.assets = {"update.save": dict(url=urljoin(self.feed, tag + "/" + INSTALLER),
                                                sha256=info["sha256"])}

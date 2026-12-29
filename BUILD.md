@@ -13,7 +13,7 @@ go test ./capture/main.go ./capture/main_test.go
 
 ## Windows x64
 
-使用 CPython 3.12 x64 和 PowerShell。制作安装版需要 Inno Setup 6。编译器不在默认位置时，可通过环境变量 `ISCC` 指定可执行文件路径。
+使用 CPython 3.12 x64 和 PowerShell。制作安装版需要 Inno Setup 6.6 或更高版本，以支持跟随系统切换深浅色。编译器不在默认位置时，可通过环境变量 `ISCC` 指定可执行文件路径。
 
 ```powershell
 python -m venv .tokki-build\venv
@@ -40,6 +40,21 @@ py=.tokki-build/mac-venv/bin/python
 ```
 
 磁盘映像和校验文件位于 `release/<版本号>/macOS/`。构建包含本地临时签名和模拟会话自检，不包含 Developer ID 签名或公证。
+
+## Linux amd64
+
+在 Debian 12 或 Ubuntu 24.04 的 x86_64 环境中使用系统 Python。先按本文开头的步骤生成桌面界面，保留 `preview/node_modules` 以收集第三方许可。安装构建与测试依赖后，以普通用户身份运行测试和构建脚本。
+
+```sh
+sudo apt update
+sudo apt install python3 python3-cryptography python3-gi zstd gir1.2-gtk-3.0 gir1.2-webkit2-4.1 gir1.2-notify-0.7 ca-certificates desktop-file-utils xvfb xauth dbus-x11 fonts-wqy-microhei
+/usr/bin/python3 -B -m unittest -q test_linux test_linux_build test_updates test_tokki test_desktop_actions test_ssh_sync preview.test_history
+dbus-run-session -- xvfb-run -a -s "-screen 0 1440x1000x24" /usr/bin/python3 -B linux/build.py
+```
+
+脚本调用 `dpkg-deb` 制作安装包，核对版本、架构和依赖，再从包中解出文件，验证桌面入口、`--check-package` 和 `--check`。这两项自检使用临时模拟会话。已有图形桌面时可直接运行 `/usr/bin/python3 -B linux/build.py`。
+
+成品与 SHA-256 文件保存在 `release/<版本号>/linux/`。安装验收请使用一次性测试环境。按[安装说明](README.md#安装-linux-版)安装后，从应用菜单或终端打开，检查悬浮窗和明细。退出后用 `sudo apt install --reinstall ./文件名.deb` 覆盖安装，核对偏好和历史，再用 `sudo apt remove codex-detective` 卸载。程序文件应已移除，个人数据应保留。
 
 ## 更新来源
 

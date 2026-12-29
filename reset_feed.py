@@ -1,7 +1,9 @@
-"""Read only our public forecast. No local usage or plan is sent to the server."""
+"""Public forecast polling. Paired desktops can request it during a private exchange."""
 
 import json
+import logging
 import ssl
+import sys
 import threading
 import time
 from http.client import HTTPException
@@ -11,6 +13,7 @@ from urllib.request import Request
 from updates import VERSION, fetch
 
 URL = "https://codex.1-08.com/v2/resets.json"
+REFRESH_SECONDS = 10 * 60
 RETRY_SECONDS = (5, 15, 45, 120, 300)
 PLANS = ("plus", "pro", "free", "business", "enterprise", "team", "edu", "go")
 KINDS = ("announcement", "notice", "signal", "credit", "withdrawn")
@@ -44,6 +47,40 @@ def clean_event(value, checked):
             raise ValueError("invalid reset day")
         result.update(dayStart=start, dayEnd=end)
     return result
+
+
+def clean_estimate(value, forecast, checked):
+    """An optional window can narrow a hint, never create or replace a schedule."""
+    if not isinstance(value,dict) or value.get("model")!="gpt-6.3-astra":
+        return None
+    start,end = value.get("start"),value.get("end")
+    if forecast["type"]=="signal":
+        stamp = forecast["at"]
+        if not valid_time(value.get("signalAt"),stamp,stamp):
+            return None
+        lower,upper = stamp+20*3600,stamp+28*3600
+        if (not valid_time(start,lower,upper) or not valid_time(end,start+3600,start+7200)
+                or start%1800 or end%1800):
+            return None
+    elif forecast["type"]=="day":
+        lower,upper = forecast["dayStart"],forecast["dayEnd"]
+    else:
+        lower,upper = forecast["time"]-3*3600,forecast["time"]+3*3600
+    if (valid_time(start,lower,upper) and valid_time(end,start+3600,min(upper,start+3*3600))
+            and end>checked):
+        return dict(start=start,end=end,model=value["model"])
+    return None
+
+
+def clean_reference(value, day, checked):
+    if not isinstance(value,dict) or not valid_time(value.get("days"),2,5):
+        return None
+    start,end = value.get("start"),value.get("end")
+    if (valid_time(start,day["dayStart"],day["dayEnd"]) and start%1800==0
+            and valid_time(end,start+3600,min(start+7200,day["dayEnd"])) and end%1800==0
+            and end>checked):
+        return dict(start=start,end=end,days=value["days"])
+    return None
 
 
 def decode(raw, now):
@@ -80,6 +117,23 @@ def decode(raw, now):
             forecast = dict(type="pattern", time=target)
         else:
             raise ValueError("prediction has no supporting events")
+    estimate = data.get("estimate")
+    if isinstance(estimate,dict) and "signalAt" in estimate:
+        if recent and recent[0]["kind"]=="signal" and (not forecast or forecast["type"]=="pattern"):
+            signal = recent[0]
+            window = clean_estimate(estimate,dict(type="signal",at=signal["at"]),checked)
+            if window:
+                forecast = dict(type="signal",estimate=window)
+                if "plan" in signal:
+                    forecast["plan"] = signal["plan"]
+    elif forecast and forecast["type"] in ("day","pattern"):
+        window = clean_estimate(estimate,forecast,checked)
+        if window:
+            forecast["estimate"] = window
+    if forecast and forecast["type"]=="day" and "estimate" not in forecast:
+        reference = clean_reference(data.get("referenceWindow"),forecast,checked)
+        if reference:
+            forecast["referenceWindow"] = reference
     return dict(checked=checked, events=events, forecast=forecast)
 
 
@@ -97,15 +151,28 @@ def failure_reason(error):
 
 
 class ResetFeed:
-    def __init__(self):
+    def __init__(self, preferences=None, sync=None):
+        self.preferences = preferences
+        self.sync = sync
         self.stop = threading.Event()
         self.worker = threading.Thread(target=self.run, name="codex-reset-feed", daemon=True)
         self.snapshot = dict(state="checking", checked=None, events=[], forecast=None)
 
     def refresh(self, now):
-        request = Request(URL, headers={"User-Agent":"CodexDetective/"+VERSION, "Accept":"application/json"})
+        request = Request(URL, headers={"User-Agent":"CodexDetective/"+VERSION,
+                                        "Accept":"application/json", "Accept-Encoding":"gzip"})
+        platform = {"win32": "windows", "darwin": "macos", "linux": "linux"}.get(sys.platform)
+        if self.preferences is not None and platform:
+            try:
+                token = self.preferences.activity_id()
+            except (OSError, ValueError) as exc:
+                logging.getLogger(__name__).warning("Skipping device count (%s)", type(exc).__name__)
+            else:
+                if token:
+                    request.add_unredirected_header("X-Detective-Activity", f"{token}/{platform}")
         try:
-            data = decode(fetch(request, 16384), now)
+            raw = self.sync.exchange(now,dict(request.header_items())) if self.sync else None
+            data = decode(raw if raw is not None else fetch(request, 16384), now)
         except (OSError, ValueError, HTTPException, RecursionError) as error:
             self.snapshot = dict(self.snapshot, state="offline", forecast=None, reason=failure_reason(error))
         else:
@@ -114,10 +181,20 @@ class ResetFeed:
     def run(self):
         delay = 1
         failures = 0
-        while not self.stop.wait(delay):
+        while True:
+            if self.sync:
+                self.sync.wake.wait(delay)
+                self.sync.wake.clear()
+                if self.stop.is_set():
+                    break
+            elif self.stop.wait(delay):
+                break
+            started = time.monotonic()
             self.refresh(time.time())
             if self.view(time.time())["state"]=="ok":
-                delay, failures = 300, 0
+                # Start to start, so a slow download doesn't extend every polling period.
+                delay = max(1, REFRESH_SECONDS - (time.monotonic() - started))
+                failures = 0
             else:
                 delay = RETRY_SECONDS[min(failures, len(RETRY_SECONDS)-1)]
                 failures += 1
@@ -128,7 +205,14 @@ class ResetFeed:
             return dict(data, state="stale", forecast=None)
         forecast = data["forecast"]
         if forecast:
+            if forecast["type"]=="signal":
+                return data if forecast["estimate"]["end"]>now else dict(data,forecast=None)
             expires = forecast["dayEnd"] if forecast["type"]=="day" else forecast["time"]
             if expires<=now:
                 return dict(data, forecast=None)
+            for key in ("estimate","referenceWindow"):
+                if key in forecast and forecast[key]["end"]<=now:
+                    remaining = dict(forecast)
+                    del remaining[key]
+                    return dict(data,forecast=remaining)
         return data

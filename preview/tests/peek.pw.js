@@ -18,7 +18,7 @@ async page=>{
   try{
     await page.reload()
     await button(first.name).waitFor()
-    await button('打开悬浮小窗').click()
+    await button('打开悬浮窗').click()
     await page.setViewportSize({width:292,height:151})
     await page.getByText('2 个可测',{exact:true}).waitFor()
     await page.getByRole('button',{name:/切换到单条/}).click()
@@ -31,13 +31,13 @@ async page=>{
     await bell.click()
     await page.getByRole('button',{name:/任务完成.*Windows/}).waitFor()
     await page.keyboard.press('Escape')
-    if(!await bell.evaluate(el=>document.activeElement===el))throw Error('返回小窗后键盘失焦')
+    if(!await bell.evaluate(el=>document.activeElement===el))throw Error('返回悬浮窗后键盘失焦')
     await bell.press('Enter')
     await page.getByRole('button',{name:/任务完成.*Windows/}).click()
     await page.setViewportSize({width:900,height:640})
     await page.waitForFunction(name=>document.activeElement?.getAttribute('aria-label')===name,first.name)
     await button('提醒与偏好').waitFor()
-    return '最小小窗、读数切换、完成提醒、键盘返回与定位已完成任务'
+    return '最小悬浮窗、读数切换、完成提醒、键盘返回与定位已完成任务'
   }finally{
     await page.unroute('**/sessions/*')
   }

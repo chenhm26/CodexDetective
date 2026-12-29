@@ -23,6 +23,21 @@
     "sw s se" 4px / 4px 1fr 4px;
   pointer-events:none;
 }
+/* Keep resize targets inside the native region, on the rim or the mascot. */
+.mini[data-lens]+.window-resize {
+  display:block; margin:auto; width:min(100vw,84.74576dvh); height:min(118vw,100dvh);
+}
+.mini[data-lens]+.window-resize > span {
+  position:absolute; width:10px; height:10px; transform:translate(-50%,-50%);
+}
+.mini[data-lens]+.window-resize [data-edge=nw] { left:24%; top:22%; }
+.mini[data-lens]+.window-resize [data-edge=n]  { left:52%; top:25%; }
+.mini[data-lens]+.window-resize [data-edge=ne] { left:68%; top:28%; }
+.mini[data-lens]+.window-resize [data-edge=w]  { left:14%; top:57%; }
+.mini[data-lens]+.window-resize [data-edge=e]  { left:88%; top:57%; }
+.mini[data-lens]+.window-resize [data-edge=sw] { left:24%; top:79%; }
+.mini[data-lens]+.window-resize [data-edge=s]  { left:51%; top:88%; }
+.mini[data-lens]+.window-resize [data-edge=se] { left:77%; top:80%; }
 .window-resize > span {
   pointer-events:auto;
   -webkit-app-region:no-drag;
@@ -59,9 +74,6 @@
 #root[data-frame] .mini-bar { gap:4px; padding-right:1px; }
 .mini-grip { align-self:stretch; display:grid; place-items:center; min-width:23px; flex:1; color:var(--muted); }
 .mini-grip svg { width:19px; height:18px; }
-#root .mini .window-controls { align-self:center; height:31px; }
-#root .mini .window-controls button { width:29px; border-radius:5px; }
-#root .mini .window-controls button:nth-child(2) svg { width:12px; height:12px; }
 #root[data-frame] .mini-inbox .mini-bar { padding-block:2px; white-space:nowrap; }
 #root[data-frame] .mini-tasks .mini-bar { gap:6px; }
 #root[data-frame] .mini-all { margin-left:auto; }
@@ -73,9 +85,12 @@
   #root header .window-controls button { width:36px; }
 }
 @media(max-width:820px) {
-  #root[data-frame] header { gap:2px; padding-left:10px; }
+  #root[data-frame] header { gap:2px; }
   #root[data-frame] header .connection { font-size:12px; padding-right:8px; gap:6px; }
   #root header .window-controls button { width:32px; }
+}
+@media(max-width:740px) {
+  #root[data-frame] header { padding-left:10px; }
 }
 @media(max-width:520px) {
   #root[data-frame] header .connection { font-size:0; padding:0; gap:0; }
@@ -86,7 +101,14 @@
 @media(max-width:340px) {
   #root[data-frame] .mini-bar { gap:2px; font-size:12px; }
   #root[data-frame] .mini-switch svg,#root[data-frame] .mini-all svg { display:none; }
-  #root[data-frame] .mini-bar button:not(.window-controls button) { padding-inline:5px; }
-  #root .mini .window-controls button { width:27px; }
-  #root .mini .window-controls { height:28px; }
+  #root[data-frame] .mini-bar button:not(.mini-close,.restore) { padding-inline:5px; }
+}
+#root[data-frame] .mini[data-small] .mini-switch svg { display:block; }
+@container mini (width < 288px) {
+  #root[data-frame] .mini-bar button:not(.mini-close,.restore) { padding-inline:3px; }
+  #root[data-frame] .mini-inbox .mini-bar { gap:2px; font-size:11px; }
+  #root[data-frame] .mini-tasks .mini-bar [role=status] { display:none; }
+}
+@container mini (width < 236px) {
+  #root[data-frame] .mini button.mini-switch { font-size:12px; gap:2px; }
 }

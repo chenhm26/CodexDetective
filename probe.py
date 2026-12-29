@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -35,6 +36,11 @@ def desktop_package():
 
 
 def desktop_cli():
+    if sys.platform == "linux":
+        binary = shutil.which("codex")
+        if not binary or not Path(binary).is_absolute():
+            raise FileNotFoundError("未在 PATH 中找到 Codex CLI")
+        return Path(binary)
     if sys.platform == "darwin":
         from macos.codex import package
         return package()[0]

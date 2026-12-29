@@ -75,6 +75,12 @@ def capture_target():
 
 
 def capture_directory(home):
+    if sys.platform == "linux":
+        base = Path(os.environ.get("XDG_DATA_HOME", ""))
+        if not base.is_absolute():
+            base = Path.home() / ".local/share"
+        key = hashlib.sha256(str(home).encode()).hexdigest()[:16]
+        return base / "codex-detective" / key
     if sys.platform == "darwin":
         key = hashlib.sha256(str(home).encode()).hexdigest()[:16]
         return Path.home() / "Library/Application Support/CodexDetective" / key

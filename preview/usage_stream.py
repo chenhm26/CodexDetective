@@ -25,24 +25,51 @@ def inside_folder(path, base):
     return base in parents or (base.parent.resolve()/base.name) in parents
 
 
-def rollout_path(path, base):
-    """Codex may compress a closed log without changing the index entry."""
-    if path.suffix==".jsonl" and not path.exists():
-        archive = path.with_suffix(".jsonl.zst")
-        if archive.exists():
-            path = archive
-    if (not path.name.endswith((".jsonl",".jsonl.zst")) or path.is_symlink()
-            or not inside_folder(path,base)):
-        raise ValueError("outside local sessions")
-    info = path.lstat()
-    if (not stat.S_ISREG(info.st_mode) or info.st_nlink!=1 or (path.suffix==".zst" and not info.st_size)
-            or getattr(info,"st_file_attributes",0) & 0x441400):
-        raise ValueError("unavailable session file")
-    return path.resolve()
+class RolloutFiles:
+    """Resolve each directory once per refresh. Always check the leaf itself."""
+    def __init__(self, base):
+        self.base = base
+        self.folders = {}
+
+    def local_path(self, path):
+        parent = path.parent
+        folder = self.folders.get(parent)
+        if folder is None:
+            try:
+                folder = parent.resolve(strict=True)
+                # Expand an 8.3 profile name without following a replacement
+                # symlink at the sessions root.
+                if (not folder.is_relative_to(self.base)
+                        and not folder.is_relative_to(self.base.parent.resolve()/self.base.name)):
+                    raise ValueError("outside local sessions")
+            except RuntimeError as exc:
+                # Older Python versions report symlink loops as RuntimeError.
+                raise OSError("cannot resolve session directory") from exc
+            self.folders[parent] = folder
+        return path if folder==parent else folder/path.name
+
+    def inspect(self, path, *, archives=True):
+        if not path.name.endswith(".jsonl") and not (archives and path.name.endswith(".jsonl.zst")):
+            raise ValueError("invalid session filename")
+        log = self.local_path(path)
+        try:
+            info = log.lstat()
+        except FileNotFoundError:
+            # Codex can compress a closed log without updating the thread index.
+            if not archives or log.suffix!=".jsonl":
+                raise
+            log = log.with_suffix(".jsonl.zst")
+            info = log.lstat()
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink!=1 or (log.suffix==".zst" and not info.st_size)
+                or getattr(info,"st_file_attributes",0) & 0x441400):
+            raise ValueError("unavailable session file")
+        return log,info
 
 
-@contextmanager
-def node_archive(path):
+def archive_command():
+    if sys.platform == "linux" and Path("/usr/bin/zstd").is_file():
+        return ["/usr/bin/zstd", "-qdc"]
+
     # Older macOS SSH hosts can use Codex's own Node runtime without installing
     # anything. Both ends of the decompression pipe stay on the source machine.
     binary = "node.exe" if os.name=="nt" else "node"
@@ -52,9 +79,14 @@ def node_archive(path):
     script = ("require('node:stream').pipeline(process.stdin,"
               "require('node:zlib').createZstdDecompress(),process.stdout,"
               "err=>{if(err)process.exitCode=1})")
+    return [str(node), "-e", script]
+
+
+@contextmanager
+def pipe_archive(path):
     env = {k:v for k,v in os.environ.items() if not k.upper().startswith("NODE_")}
     with path.open("rb") as source, subprocess.Popen(
-            [str(node),"-e",script],stdin=source,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
+            archive_command(),stdin=source,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
             env=env,creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0)) as child:
         try:
             yield child.stdout
@@ -79,7 +111,7 @@ def open_rollout(path):
     except ImportError:
         if getattr(sys,"frozen",False):
             raise OSError("packaged Zstandard decoder missing")
-        with node_archive(path) as stream:
+        with pipe_archive(path) as stream:
             yield stream
         return
     try:
@@ -167,6 +199,7 @@ def poll(home, threads, cursors, progress=None):
     """Read forward only. One page ends at a whole line, never at a tail seek."""
     allowed = set(threads)
     base = (home/"sessions").resolve()
+    files = RolloutFiles(base)
     uri = (home/"state_5.sqlite").as_uri()+"?mode=ro"
     with closing(sqlite3.connect(uri,uri=True,timeout=.5)) as db:
         columns = {r[1] for r in db.execute("PRAGMA table_info(threads)")}
@@ -196,8 +229,7 @@ def poll(home, threads, cursors, progress=None):
                     r"rollout-[\dT:-]+-"+thread+r"(?:_.*)?\.jsonl(?:\.zst)?",path.name):
                 issues[thread] = "outside"
                 continue
-            path = rollout_path(path,base)
-            stat = path.stat()
+            path,stat = files.inspect(path)
             archived = path.suffix==".zst"
             fingerprint = os.fsencode(path)+str(stat.st_ino).encode()
             if archived:

@@ -5,7 +5,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from desktop_capture import DesktopAliasUnavailable, capture_directory, capture_target, launch_desktop
 from preview.remote_live import DesktopActivity
@@ -79,6 +79,29 @@ class MacCodexTests(unittest.TestCase):
 class MacWindowTests(unittest.TestCase):
     url = "http://127.0.0.1:42107/"
 
+    def test_minimal_window_restores_frame_opacity_and_level(self):
+        framework = Mock(NSObject=object)
+        with patch.dict(sys.modules, {name: framework for name in
+                                      ("AppKit", "UserNotifications", "WebKit", "Foundation", "objc")}):
+            from macos.window import Window
+            framework.NSMaxX.return_value = 1280
+        window = Mock(normal=None)
+        window.win.frame.return_value.size.width = 184
+        window.win.screen.return_value.visibleFrame.return_value.origin.y = 0
+        window.prefs.mini_settings = {"miniSize": "small", "miniPinned": False}
+        window.prefs.mini_opacity = .6
+        Window.compact(window, True)
+        window.pin.assert_called_with(False)
+        window.prefs.mini_settings["miniPinned"] = True
+        Window.handle(window, {"action": "preferences", "value": window.prefs.mini_settings})
+        window.pin.assert_called_with(True)
+        window.win.setContentSize_.assert_called_with((184, 216))
+        window.win.setAlphaValue_.assert_called_with(.6)
+        Window.compact(window, False)
+        window.win.setFrame_display_.assert_called_with(window.win.frame.return_value, True)
+        window.win.setAlphaValue_.assert_called_with(1)
+        window.win.setLevel_.assert_called_with(window.win.level.return_value)
+
     @unittest.skipUnless(sys.platform == "darwin", "AppKit runtime")
     def test_native_callbacks_have_callable_completion_handlers(self):
         from macos.window import Delegate
@@ -92,7 +115,7 @@ class MacWindowTests(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform == "darwin", "Mac file locks")
     def test_second_launch_signals_the_owner_without_starting_another_server(self):
-        from macos.host import instance
+        from desktop_instance import instance
         with tempfile.TemporaryDirectory() as root:
             profile = Path(root)
             with instance(profile) as primary:
@@ -132,7 +155,7 @@ class MacWindowTests(unittest.TestCase):
             payload = json.dumps(dict(id=1, action=action))
             self.assertIsNotNone(message(self.url, self.url, True, payload, False))
             self.assertIsNone(message(self.url, self.url, True, payload, True))
-        for action in ["window.close", "update.save", "update.zip", "unknown"]:
+        for action in ["window.close", "update.save", "update.zip", "update.deb", "unknown"]:
             payload = json.dumps(dict(id=1, action=action))
             self.assertIsNone(message(self.url, self.url, True, payload, False))
 

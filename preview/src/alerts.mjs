@@ -1,19 +1,38 @@
-import { elapsed, isRemote, modelIssue, outputAt, sessionLabel, taskDetail, taskIdentity } from './sessions.mjs'
+import { elapsed, isRemote, matchesSearch, modelIssue, outputAt, sessionLabel, taskDetail, taskIdentity } from './sessions.mjs'
 import { windowName } from './quota.mjs'
 
 export const defaults={density:'auto',pins:[],system:false,low:10,stall:5,muteUntil:0,disabled:[]}
-export const categories={done:'任务完成',stall:'长时间无输出',diff:'模型名称不同',slow:'持续降速',low:'额度偏低',restored:'额度恢复'}
+export const categories={done:'任务完成',stall:'长时间无输出',diff:'模型名称不同',slow:'持续降速',low:'额度偏低',restored:'额度恢复',account:'Windows 账户风险'}
+
+// The native account sampler runs independently of the session feed, even when no task is active.
+export function accountStep(previous,sample){
+  const {state,failures,locked,threshold,browser}=sample
+  const local=state==='local'&&typeof locked==='boolean'
+  const known=Number.isInteger(failures)&&failures>=0
+  const prior=previous?.level??0
+  if(!local||(!locked&&!known)){
+    const item=prior?{kind:'account',id:'account',detail:'之前有登录风险，当前状态无法确认'}:null
+    return {state:state==='unsupported'?state:'unknown',item,notify:false,level:prior}
+  }
+  const limit=Number.isInteger(threshold)&&threshold>0
+  const near=limit&&threshold-failures<=2
+  const level=locked?3:failures===0?0:near?2:1
+  const count=known?'验证失败 '+failures+(limit?' / '+threshold:'')+' 次':'失败次数未知'
+  const message=locked?'账户已锁定':limit&&failures>=threshold?'已达锁定阈值':level===2?'接近锁定阈值':'请暂停浏览器测试'
+  const detail=[browser,locked&&message,count,!locked&&message].filter(Boolean).join(' · ')
+  const item=level?{kind:'account',id:'account',detail}:null
+  return {...sample,level,item,notify:level>prior}
+}
 
 export const bannerEnabled=(prefs,now)=>prefs.banner!==false&&prefs.muteUntil<=now
 
 // Filter the inbox only. New event detection and the main list use the full feed.
 export function filterAlerts(items,query,onlyPins,pins){
-  const text=query.trim().toLowerCase()
-  if(!text&&!onlyPins) return items
+  if(!query.trim()&&!onlyPins) return items
+  const matches=matchesSearch(query)
   return items.filter(({session,kind,detail})=>{
     if(onlyPins&&(!session||!pins.includes(session.key))) return false
-    return !text||[session?.project,session?.device,session?.name,categories[kind],detail]
-      .some(value=>value?.toLowerCase().includes(text))
+    return matches(session?.project,session?.device,session?.name,categories[kind],detail)
   })
 }
 
@@ -49,6 +68,11 @@ export function notification(events,prefs,now) {
   if(!prefs.system||prefs.muteUntil>now) return null
   const enabled=events.filter(e=>!prefs.disabled.includes(e.kind))
   return enabled.length>1?'many':enabled[0]?.kind??null
+}
+
+export function miniNotice(items,failed){
+  const visible=failed?items.filter(e=>e.kind==='account'):items
+  return visible.length?alertDigest(visible):null
 }
 
 const meterID=m=>m.plan+'-'+m.minutes

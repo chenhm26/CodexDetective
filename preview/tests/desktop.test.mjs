@@ -33,3 +33,16 @@ test('Mac 只向指定 WebKit 通道发送 JSON，回复可订阅和取消',()=>
   host.dispatchEvent(event)
   assert.deepEqual(seen,[{id:5,result:true}])
 })
+
+test('Linux 只接受独立窗口在主文档注入的通道',()=>{
+  const flags={live:'1',desktop:'1',platform:'linux'}
+  const host={chrome:{webview:{}},webkit:{messageHandlers:{codexDetective:{}}}}
+  assert.equal(desktopBridge(host,flags),null)
+  const sent=[]
+  host.codexDetective={postMessage:value=>sent.push(value)}
+  const bridge=desktopBridge(host,flags)
+  assert.equal(bridge.platform,'linux')
+  bridge.postMessage({id:8,action:'update.deb'})
+  assert.deepEqual(sent,[JSON.stringify({id:8,action:'update.deb'})])
+  assert.equal(desktopBridge(host,{...flags,desktop:'0'}),null)
+})

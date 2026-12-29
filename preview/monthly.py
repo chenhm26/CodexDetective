@@ -7,7 +7,7 @@ from datetime import date, datetime
 
 from preview.weekly import cycle_page
 from preview.quota import accounting_row, usage_report
-from pricing import prepare_prices
+from preview.usage_totals import read_days
 
 
 SCHEMA = """
@@ -30,23 +30,19 @@ def month_bounds(day, anchor):
     return (boundary(-1),boundary(0)) if day < boundary(0) else (boundary(0),boundary(1))
 
 
-def archive_days(db, lower, upper, skipped, *, retiring=False):
+def archive_days(db, lower, upper, skipped, *, retiring=False, totals=None):
     """Replace whole local days by key. Never add a weekly total to a daily one."""
     if lower>=upper or not db.execute(
             "SELECT 1 FROM measured_batches WHERE at>=? AND at<? LIMIT 1",(lower,upper)).fetchone():
         return
-    prepare_prices(db)
     gaps = {datetime.fromtimestamp(t).date().isoformat() for t in skipped if lower <= t < upper}
-    rows = db.execute("""SELECT date(CAST(at AS INTEGER),'unixepoch','localtime') AS day,
-        count(*),sum(tokens),count(inputs),sum(inputs),sum(cached),sum(writes),
-        count(nano),sum(nano),sum(credit_units)
-        FROM priced_batches WHERE at>=? AND at<? GROUP BY day""",(lower,upper)).fetchall()
+    days = totals.days(db,lower,upper) if totals else read_days(db,lower,upper)
     mode = "IGNORE" if retiring else "REPLACE"
     db.executemany(f"INSERT OR {mode} INTO usage_days VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-                   [(*row,row[0] in gaps) for row in rows])
+                   [(day,*values,day in gaps) for day,values in days.items()])
 
 
-def refresh_days(db, since, now, changed, skipped, first):
+def refresh_days(db, since, now, changed, skipped, first, totals):
     if not first and not math.isfinite(changed):
         return
     lower = since
@@ -58,7 +54,7 @@ def refresh_days(db, since, now, changed, skipped, first):
     # Rebuild just the mutable dates, keeping archived days beyond retention.
     db.execute("DELETE FROM usage_days WHERE day BETWEEN ? AND ?",
                (datetime.fromtimestamp(lower).date().isoformat(),datetime.fromtimestamp(now).date().isoformat()))
-    archive_days(db,lower,now+.001,skipped)
+    archive_days(db,lower,now+.001,skipped,totals=totals)
 
 
 def backfill(db, calls, lower, upper):
@@ -130,7 +126,7 @@ def aggregate_months(db, today, anchor, page, size, export):
     return dict(anchor=anchor,current=active,days=days,items=items,filtered=count,page=page,pages=pages)
 
 
-def period_view(db, params, page, size, now, report, skipped=(), remote_gap=0):
+def period_view(db, params, page, size, now, report, skipped=(), remote_gap=0, cache=None):
     view = params["view"]
     export = view.endswith("_export")
     if view.startswith("months"):
@@ -140,5 +136,5 @@ def period_view(db, params, page, size, now, report, skipped=(), remote_gap=0):
         weekly = cycle_page(db,1 if export else page,2**31 if export else size)
         result = dict(items=weekly["cycles"],filtered=weekly["cycleCount"],
                       page=weekly["cyclePage"],pages=weekly["cyclePages"])
-    result.update(report=usage_report(db,report,now,skipped,remote_gap),now=now)
+    result.update(report=usage_report(db,report,now,skipped,remote_gap,cache=cache),now=now)
     return result

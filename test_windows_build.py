@@ -5,6 +5,74 @@ from pathlib import Path
 
 
 class PackageTests(unittest.TestCase):
+    def test_verification_stops_if_a_local_device_id_reaches_the_bundle(self):
+        from windows.verify import verify
+        with tempfile.TemporaryDirectory() as folder:
+            private = Path(folder) / "_internal"
+            private.mkdir()
+            for name in ("activity-id.txt", "device-sync.key", "device-sync-id.key"):
+                with self.subTest(name=name):
+                    path = private / name
+                    path.touch()
+                    with self.assertRaisesRegex(ValueError, name):
+                        verify(Path(folder))
+                    path.unlink()
+
+    def test_native_wizard_compiles_without_creating_an_installer(self):
+        import os
+        import shutil
+        import subprocess
+        import sys
+
+        if sys.platform != "win32":
+            self.skipTest("Inno Setup runs on Windows")
+        compiler = Path(os.environ.get("ISCC", Path(os.environ["ProgramFiles(x86)"]) / "Inno Setup 6/ISCC.exe"))
+        if not compiler.is_file():
+            self.skipTest("Inno Setup compiler not installed")
+        root = Path(__file__).resolve().parent
+        with tempfile.TemporaryDirectory() as folder:
+            fixture = Path(folder)
+            script = fixture / "windows/Tokki.iss"
+            script.parent.mkdir()
+            shutil.copyfile(root / "windows/Tokki.iss", script)
+            for name in ("assets/detective.ico", "preview/public/detective.png"):
+                (fixture / name).parent.mkdir(parents=True)
+                shutil.copyfile(root / name, fixture / name)
+            cache = fixture / ".tokki-build"
+            app = cache / "dist/CodexDetective"
+            (app / "_internal").mkdir(parents=True)
+            (app / "_internal/test.txt").write_text("fixture", "ascii")
+            shutil.copyfile(sys.executable, app / "CodexDetective.exe")
+            # Compile offline on a clean checkout, before build.py downloads the translation.
+            shutil.copyfile(compiler.with_name("Default.isl"), cache / "ChineseSimplified.isl")
+            subprocess.run([compiler, "/Q", "/O-", script], check=True, timeout=30)
+            self.assertFalse((fixture / "release/CodexDetective-Setup-x64.exe").exists())
+
+    def test_installer_shows_the_product_version_and_keeps_the_windows_file_version(self):
+        script = (Path(__file__).parent / "windows/Tokki.iss").read_text("utf-8")
+        self.assertIn("GetFileProductVersion(", script)
+        self.assertIn("VersionInfoVersion={#GetVersionNumbersString(", script)
+        self.assertIn("AppVersion={#Version}", script)
+
+    def test_setup_keeps_native_directory_validation_and_shortcut_task(self):
+        script = (Path(__file__).parent / "windows/Tokki.iss").read_text("utf-8")
+        self.assertIn("DisableDirPage=no", script)
+        self.assertIn("DisableReadyPage=yes", script)
+        self.assertIn("UsePreviousAppDir=yes", script)
+        self.assertIn("UsePreviousTasks=yes", script)
+        self.assertIn('Name: "desktopicon"', script)
+        self.assertIn("Tasks: desktopicon", script)
+        self.assertIn("postinstall skipifsilent", script)
+
+    def test_wizard_uses_the_app_artwork_and_reports_install_progress_without_file_paths(self):
+        script = (Path(__file__).parent / "windows/Tokki.iss").read_text("utf-8")
+        self.assertIn("WizardStyle=modern dynamic", script)
+        self.assertIn(r"WizardSmallImageFile=..\preview\public\detective.png", script)
+        self.assertIn(r"WizardSmallImageFileDynamicDark=..\preview\public\detective.png", script)
+        self.assertIn("FilenameLabel.Visible := False", script)
+        self.assertIn("procedure CurInstallProgressChanged", script)
+        self.assertNotIn("AllowCancelDuringInstall=no", script)
+
     def test_default_build_always_replaces_a_previous_custom_channel(self):
         from windows.build import write_channel
         from updates import GITHUB_LATEST
@@ -68,10 +136,14 @@ class PackageTests(unittest.TestCase):
             preview = Path(folder) / "_internal" / "preview"
             (preview / "exports").mkdir(parents=True)
             (preview / "public").mkdir()
-            artwork = ("monitor.png", "dragon.png", "detective.png")
+            artwork = ("monitor.png", "dragon.png", "detective.png", "lens-frame.webp", "lens-expressions.webp")
             (preview / "exports/desktop.html").write_text(" ".join(artwork), encoding="utf-8")
             for name in artwork:
                 (preview / "public" / name).touch()
+            (preview / "public/lens-frame.webp").unlink()
+            with self.assertRaisesRegex(ValueError, r"lens-frame\.webp"):
+                verify(Path(folder))
+            (preview / "public/lens-frame.webp").touch()
             with self.assertRaisesRegex(FileNotFoundError, r"rates\.json"):
                 verify(Path(folder))
             launch.assert_not_called()

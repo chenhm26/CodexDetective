@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { alertStep, defaults, notification, quotaLow, alertGroups, alertDigest, bannerEnabled, filterAlerts } from '../src/alerts.mjs'
+import { accountStep, alertStep, defaults, notification, quotaLow, alertGroups, alertDigest, miniNotice, bannerEnabled, filterAlerts } from '../src/alerts.mjs'
 
 const row={key:'a',name:'示例',finished:false,at:600,startedAt:500}
 const view=(time,s=row,opts={})=>({time,allRows:[s],...opts})
@@ -9,6 +9,62 @@ const step=(prev,data,prefs=defaults)=>alertStep(prev,data,prefs)
 const kinds=state=>state.events.map(e=>e.kind)
 const complete={...row,finished:true,endedAt:901,outcome:'complete'}
 
+const local=(failures,threshold=10,locked=false)=>({state:'local',failures,threshold,locked})
+test('会话断开后两种小窗仍可提示独立的本机风险，隐藏过时的任务提醒',()=>{
+  const task={kind:'done',detail:'任务'}
+  const {item}=accountStep(null,local(3))
+  assert.equal(miniNotice([task],true),null)
+  assert.deepEqual(miniNotice([task,item],true),alertDigest([item]))
+  assert.equal(miniNotice([task,item],false).kind,'many')
+  assert.equal(miniNotice([],false),null)
+})
+test('本机首次已有风险就提醒，次数更新不中断，接近阈值和实际锁定各提醒一次',()=>{
+  let account
+  const advance=(...args)=>account=accountStep(account,local(...args))
+  assert.equal(advance(7).notify,true)
+  assert.match(account.item.detail,/7.*10/)
+  assert.equal(advance(7).notify,false)
+  assert.equal(advance(8).notify,true)
+  assert.equal(advance(9).notify,false)
+  assert.match(account.item.detail,/9.*10/)
+  assert.equal(advance(10).locked,false)
+  assert.equal(advance(0,10,true).notify,true)
+  assert.match(account.item.detail,/已锁定/)
+  assert.equal(advance(0,10,true).notify,false)
+  assert.equal(advance(7).notify,false)
+  assert.equal(advance(8).notify,true)
+  assert.equal(advance(10,10,true).notify,true)
+  assert.equal(advance(0).item,null)
+  assert.equal(advance(1).notify,true)
+})
+
+test('未知计数、未知阈值、没有锁定策略和读取中断均不猜测风险次数',()=>{
+  assert.equal(accountStep(null,local(null)).item,null)
+  assert.equal(accountStep(null,{state:'unsupported'}).item,null)
+  for(const threshold of [null,0]){
+    const value=accountStep(null,local(5,threshold))
+    assert.equal(value.notify,true)
+    assert.doesNotMatch(value.item.detail,/10|接近|已锁定/)
+    const lost=accountStep(value,{state:'unknown'})
+    assert.match(lost.item.detail,/无法确认/)
+    assert.equal(accountStep(lost,local(5,threshold)).notify,false)
+  }
+  assert.equal(accountStep(null,local(2,4)).level,2)
+  assert.equal(accountStep(null,local(2,20)).level,1)
+})
+
+test('浏览器线索只留在窗口中，系统通知遵守静音和关闭选择',()=>{
+  const risk=accountStep(null,{...local(3),browser:'Chrome'})
+  assert.match(risk.item.detail,/Chrome/)
+  const events=[risk.item]
+  assert.equal(filterAlerts(events,'Windows',false,[]).length,1)
+  assert.equal(notification(events,defaults,1),null)
+  const prefs={...defaults,system:true}
+  assert.equal(notification(events,prefs,1),'account')
+  assert.equal(notification(events,{...prefs,disabled:['account']},1),null)
+  assert.equal(notification(events,{...prefs,muteUntil:10},1),null)
+})
+
 test('提醒按项目、设备、类别和收藏组合过滤，保持消息原有顺序',()=>{
   const data=[{kind:'done',session:{key:'a',name:'同步',project:'网店'},detail:'同步'},
     {kind:'done',session:{key:'b',name:'同步',device:'Tablet',project:'门店'},detail:'同步'},
@@ -16,6 +72,7 @@ test('提醒按项目、设备、类别和收藏组合过滤，保持消息原�
   const search=(query,pinned=false)=>filterAlerts(data,query,pinned,['b'])
   assert.deepEqual(search('网店'),[data[0]])
   assert.deepEqual(search(' TaBlet '),[data[1]])
+  assert.deepEqual(search('门店  tablet 完成'),[data[1]])
   assert.deepEqual(search('完成'),data.slice(0,2))
   assert.deepEqual(search('同步',true),[data[1]])
   assert.deepEqual(search('额度',true),[])

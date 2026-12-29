@@ -1,3 +1,4 @@
+import base64
 import ctypes
 import json
 import sys
@@ -9,6 +10,94 @@ from window_frame import frame_edge, fit_maximized, enable_drag_regions, install
 
 
 class WindowFrameTests(unittest.TestCase):
+    @patch('window_frame.ctypes.WINFUNCTYPE', ctypes.CFUNCTYPE, create=True)
+    @patch('window_frame.ctypes.windll', create=True)
+    def test_compact_frame_keeps_native_caption_out_of_transparent_pixels(self, dll):
+        dll.dwmapi.DwmSetWindowAttribute.return_value = 0
+        default = dll.comctl32.DefSubclassProc
+        default.return_value = 1
+        compact = True
+        frame = install_frame(7, 5, lambda: compact)
+        paint, activate = 0x85, 0x86  # WM_NCPAINT, WM_NCACTIVATE
+
+        self.assertEqual(frame(7, paint, 1, 0, 1, 0), 0)
+        default.assert_not_called()
+        for active in (0, 1):
+            self.assertEqual(frame(7, activate, active, 0, 1, 0), 1)
+            default.assert_called_with(7, activate, active, -1)
+
+        compact = False
+        for message in (paint, activate):
+            frame(7, message, 1, 0, 1, 0)
+            default.assert_called_with(7, message, 1, 0)
+
+    @patch('window_frame.ctypes.windll', create=True)
+    def test_lens_alpha_keeps_the_backdrop_clear_and_releases_the_region(self, dll):
+        from window_frame import set_lens_alpha
+        calls = []
+        def compose(hwnd, ref):
+            bb = ref._obj
+            calls.append((hwnd.value, bb.flags, bb.enabled, bb.region))
+            return 0
+        dll.gdi32.CreateRectRgn.return_value = 123
+        dll.dwmapi.DwmEnableBlurBehindWindow.side_effect = compose
+        self.assertTrue(set_lens_alpha(7, True))
+        set_lens_alpha(7, False)
+        self.assertEqual(calls, [(7, 3, 1, 123), (7, 1, 0, None)])
+        dll.gdi32.DeleteObject.assert_called_once()
+        self.assertEqual(dll.gdi32.DeleteObject.call_args.args[0].value, 123)
+
+    @unittest.skipUnless(sys.platform == 'win32', 'WinForms only')
+    def test_lens_region_protects_antialiasing_on_both_axes_without_filling_gaps(self):
+        import clr
+        clr.AddReference('System.Drawing')
+        from System.Drawing import Size
+        from window_frame import lens_region
+        rows = bytearray(240 * 4)
+        for y in range(45, 180):
+            rows[y*4:y*4+4] = bytes((30, 150, 180, 222))
+        for w,h in [(184,216), (230,270), (448,540)]:
+            with self.subTest(size=(w,h)):
+                region = lens_region(base64.b64encode(rows), Size(w,h))
+                self.addCleanup(region.Dispose)
+                width = min(w,h/1.18)
+                left = round((w-width)/2 + width*30/240)
+                top = round((h-width*1.18)/2 + width*1.18*45/240)
+                self.assertTrue(region.IsVisible(left-2, top))
+                self.assertTrue(region.IsVisible(left, top-2))
+                self.assertTrue(region.IsVisible(left+2, top+2))
+                self.assertFalse(region.IsVisible(round(w*.69), h//2))
+                self.assertFalse(region.IsVisible(4, 4))
+
+    @patch('window_frame.ctypes.windll', create=True)
+    def test_only_lens_suppresses_rectangular_shadow_and_forced_round_corners(self, dll):
+        from window_frame import set_lens_frame
+        calls=[]
+        def attribute(hwnd, name, ref, size):
+            calls.append((hwnd.value, name, ref._obj.value, size))
+            return 0
+        dll.dwmapi.DwmSetWindowAttribute.side_effect=attribute
+        set_lens_frame(1, True)
+        self.assertCountEqual(calls, [(1, 2, 1, 4), (1, 33, 1, 4)])
+        calls.clear()
+        set_lens_frame(1, False)
+        self.assertCountEqual(calls, [(1, 2, 0, 4), (1, 33, 2, 4)])
+
+    def test_late_lens_frames_cannot_clip_the_current_image(self):
+        old_mask = base64.b64encode(bytes((18, 145, 162, 200))*240).decode()
+        for mask in ("", old_mask, None, "!"*1280):
+            payload = json.dumps(dict(action="window.lens", mask=mask, id=3))
+            self.assertIsNone(parse_request("u", "u", payload))
+
+    def test_only_valid_local_dial_outlines_are_accepted(self):
+        def message(mask):
+            return json.dumps(dict(action="window.outline", mask=mask, id=3))
+        for mask in ("", base64.b64encode(bytes((20, 180, 200, 220))*240).decode()):
+            self.assertEqual(parse_request("u", "u", message(mask))["mask"], mask)
+            self.assertIsNone(parse_request("u", "v", message(mask)))
+        for mask in (None, 9, "!"*1280, "AA", "A"*1280, "/"*1280):
+            self.assertIsNone(parse_request("u", "u", message(mask)))
+
     def test_commands_are_fixed_and_local(self):
         for action in ('window.minimize', 'window.toggle', 'window.close'):
             payload = dict(action=action, id=3)
@@ -115,6 +204,28 @@ class WindowFrameTests(unittest.TestCase):
             self.assertFalse(form.Visible)
         finally:
             form.Dispose()
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows only')
+    def test_small_window_scales_the_content_with_or_without_a_native_caption(self):
+        import clr
+        clr.AddReference('System.Drawing')
+        clr.AddReference('System.Windows.Forms')
+        from System.Drawing import Size
+        from System.Windows.Forms import Form
+        from window_frame import set_compact
+        for framed in (False, True):
+            with self.subTest(framed=framed):
+                form = Form()
+                self.addCleanup(form.Dispose)
+                form.Size = Size(980, 620)
+                hwnd = form.Handle.ToInt64()
+                frame = install_frame(hwnd, 5) if framed else None
+                bounds = form.Bounds
+                saved = set_compact(form, True, None, 1.25, framed, small=True)
+                self.assertEqual(form.ClientSize, Size(230, 270))
+                self.assertTrue(form.TopMost)
+                set_compact(form, False, saved, 1.25, framed)
+                self.assertEqual((form.Bounds, form.Handle.ToInt64()), (bounds, hwnd))
 
     @unittest.skipUnless(sys.platform == 'win32', 'Windows only')
     def test_hidden_native_frame_uses_client_area_without_loading_a_browser(self):

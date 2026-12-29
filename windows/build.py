@@ -89,7 +89,7 @@ def freeze(update_url=""):
     assets = desktop_files(page,CACHE/"desktop")
     files = [*sdk_files(), *tls_files(ssl.__file__), *((p,"preview/exports") for p in assets),
              *((ROOT / "preview/public" / name, "preview/public")
-               for name in ("monitor.png","dragon.png","detective.png")),
+               for name in ("monitor.png","dragon.png","detective.png","lens-frame.webp","lens-expressions.webp")),
              (ROOT / "preview/usage_stream.py", "preview"),
              (ROOT / "preview/src/rates.json", "preview/src"),
              (helper, "capture"), (icon, "assets"), (third_party(), "."),

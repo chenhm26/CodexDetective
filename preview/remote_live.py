@@ -1,17 +1,22 @@
 """Combine local evidence of paired sessions with optional desktop SSH counters."""
+import hashlib
 import json
 import math
 import os
 import re
 import sqlite3
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from copy import copy
 from datetime import datetime, timezone
+from itertools import chain
 from pathlib import Path
+from typing import NamedTuple
 
-from codex_speed import Session, tail_start
+from codex_speed import LogVersion, Session, check_event_text, tail_start
 from preview.history import ROLLOUT_NAME, digest, name_for
-from preview.usage_stream import THREAD, accounting, inside_folder
+from preview.usage_stream import THREAD, RolloutFiles, accounting, inside_folder
 
 
 def catalog(db, local, now):
@@ -50,6 +55,18 @@ def timeline(db, entries):
         if thread in entries and entries[thread][0]==host:
             found.setdefault(thread,[]).append(raw)
     return found
+
+
+def timeline_stamp(records):
+    """Keep a fingerprint of ordered ledger rows, never their original text."""
+    if not records:
+        return None
+    stamp = hashlib.sha256()
+    for raw in records:
+        data = raw.encode() if isinstance(raw,str) else raw
+        stamp.update(len(data).to_bytes(4,"little"))
+        stamp.update(data)
+    return stamp.digest()
 
 
 def active_turns(db, now):
@@ -141,12 +158,12 @@ class DesktopActivity:
         return offset
 
 
-def counter_record(raw, thread, now):
+def counter_record(raw, thread):
     """Keep the same timestamp and output definition as a local rollout."""
     try:
         record = json.loads(raw)
         at = datetime.fromisoformat(record["timestamp"]).timestamp()
-        if not math.isfinite(at) or at>now or record.get("thread_id",thread)!=thread:
+        if not math.isfinite(at) or record.get("thread_id",thread)!=thread:
             return None
         kind = record.get("type")
         data = record.get("payload")
@@ -183,11 +200,15 @@ def counter_record(raw, thread, now):
                         response_id=f"counter:{cumulative}", usage=dict(output_tokens=count,
                             **accounting(info["last_token_usage"])))
         if kind=="token_usage_record":
-            count = data["usage"]["output_tokens"]
+            usage = data["usage"]
+            count = usage["output_tokens"]
             if data.get("thread_id")!=thread or type(count) is not int or not 0<=count<2**53:
                 return None
             if not isinstance(data.get("response_id",""),str):
                 return None
+            for key in ("input_tokens","cached_input_tokens","cache_write_input_tokens"):
+                if key in usage and type(usage[key]) is not int:
+                    usage[key] = None
             # An App Server notification may have no per-turn total.
             total = data.get("turn_token_usage",{}).get("output_tokens")
             if type(total) is not int or not count<=total<2**53:
@@ -200,7 +221,10 @@ def counter_record(raw, thread, now):
             return None
         if not isinstance(data.get("model",""),str):
             return None
-        return at,source,cumulative,dict(timestamp=record["timestamp"],type=kind,payload=data)
+        if kind=="turn_context" and not isinstance(data.get("effort") or "",str):
+            return None
+        check_event_text(data)
+        return at,source,cumulative,dict(type=kind,payload=data)
     except (AttributeError,KeyError,ValueError,TypeError,OverflowError,RecursionError,OSError):
         # One corrupt item must not invalidate the other devices or the local gauge.
         return None
@@ -209,13 +233,14 @@ def counter_record(raw, thread, now):
 def recent_session(thread, records, now, *, since=None):
     session = Session(thread)
     events = []
-    session.pending_usage = False
+    # The source may not change again when our clock reaches a future event.
+    session.next_event = math.inf
     for raw in records:
-        event = counter_record(raw,thread,now+60)
+        event = counter_record(raw,thread)
         if event and event[0]<=now:
             events.append(event)
         elif event:
-            session.pending_usage = True
+            session.next_event = min(session.next_event,event[0])
     session.activity_at = max((at for at,_,_,e in events if e["type"]=="event_msg"
                                and e["payload"]["type"]=="task_started"),default=0)
     direct = {(at,e["payload"].get("turn_id")) for at,source,_,e in events
@@ -253,17 +278,30 @@ def recent_session(thread, records, now, *, since=None):
         # Process older identities above so a replay cannot refresh their timestamps.
         in_window = at>now-60 if since is None else at>=since
         if in_window or item["type"]=="event_msg":
-            session.feed(json.dumps(item,separators=(",",":")).encode())
+            session.feed_payload(at,item["type"],payload)
+            if since is None and item["type"]!="event_msg":
+                session.next_event = min(session.next_event,at+60)
     return session, bool(session.samples) and not primary
 
 
-def local_tail(path, now, *, since=None):
+def paired_log(files, path):
+    log,info = files.inspect(path,archives=False)
+    return log,LogVersion.from_stat(info)
+
+
+def local_tail(path, version, now, *, since=None):
     with path.open("rb") as stream:
-        start = tail_start(stream,path.stat().st_size,now-60 if since is None else since)
+        info = os.fstat(stream.fileno())
+        if (info.st_dev,info.st_ino)!=version.identity or info.st_nlink!=1 or info.st_size<version.size:
+            raise OSError("paired log changed before opening")
+        start = tail_start(stream,version.size,now-60 if since is None else since)
         stream.seek(start)
         if start:
-            stream.readline()
+            start += len(stream.readline())
         for line in stream:
+            start += len(line)
+            if start>version.size:
+                break
             if line.endswith(b"\n") and len(line)<65536 and line.startswith(b'{"timestamp":'):
                 if any(t in line[:180] for t in (b'"token_usage_record"',b'"token_count"',b'"task_started"',
                     b'"task_complete"',b'"turn_aborted"',b'"turn_context"',b'"thread/tokenUsage/updated"')):
@@ -293,62 +331,110 @@ def matching_logs(root, entries):
     return paths
 
 
+class Source(NamedTuple):
+    host: str
+    ledger: bytes | None
+    logs: tuple
+
+
+class Reading(NamedTuple):
+    source: Source | None
+    at: float
+    session: Session
+    counter_only: bool
+
+
+def read_changes(jobs, now):
+    """Only file reads run in parallel. Publish results on the calling thread."""
+    def measure(job):
+        thread,source,ledger = job
+        tails = []
+        complete = True
+        for path,version in source.logs:
+            try:
+                tails.extend(local_tail(path,version,now))
+            except (OSError,ValueError,OverflowError):
+                # A rotating log must not hide other sources or prevent a retry.
+                complete = False
+        session,counter_only = recent_session(thread,chain(ledger,tails),now)
+        return thread,Reading(source if complete else None,now,session,counter_only)
+
+    files = [job for job in jobs if job[1].logs]
+    if len(files)<2:
+        return dict(map(measure,jobs))
+    with ThreadPoolExecutor(max_workers=8,thread_name_prefix="paired-log") as pool:
+        loading = pool.map(measure,files)
+        results = dict(measure(job) for job in jobs if not job[1].logs)
+        results.update(loading)
+    return results
+
+
 class RemoteLive:
     def __init__(self, home):
         self.home = home
         self.paths = {}
+        self.known = set()
         self.next_scan = 0
-        self.cached = {}
+        self.readings = {}
         self.sync = None
         self.activity = DesktopActivity()
-
-    def read_tail(self,root,path,now):
-        try:
-            if not local_file(path) or not inside_folder(path,root):
-                return ()
-            stat = path.stat()
-            if stat.st_nlink!=1 or not path.is_file():
-                return ()
-            stamp = stat.st_size,stat.st_mtime_ns
-            if self.cached.get(path,(None,))[0]!=stamp:
-                self.cached[path] = stamp,list(local_tail(path,now))
-            return self.cached[path][1]
-        except (OSError,ValueError,OverflowError):
-            # A migrated or rotating rollout may disappear during a refresh.
-            return ()
 
     def read(self, local, now, hours):
         dbpath = self.home/"sqlite"/"codex.db"
         if not dbpath.is_file() or not local_file(dbpath):
+            self.readings.clear()
+            self.known.clear()
             return []
         with closing(sqlite3.connect(dbpath.as_uri()+"?mode=ro",uri=True,timeout=.05)) as db:
             # The catalog timestamp can lag the newest usage while a turn runs.
             entries = catalog(db,set(local),now)
             if not entries:
+                self.readings.clear()
+                self.known.clear()
                 return []
             records = timeline(db,entries)
             active = active_turns(db,now)
         desktop = self.activity.read(entries,now)
-        if now>=self.next_scan or now<self.next_scan-10:
-            self.paths = matching_logs(self.home/"sessions",entries)
-            self.cached.clear()
+        local = RolloutFiles(self.home/"sessions")
+        if now>=self.next_scan or now<self.next_scan-10 or not self.known.issuperset(entries):
+            self.paths = matching_logs(local.base,entries)
             self.next_scan = now+10
+        self.known = set(entries)
         synced = self.sync.files(entries,now) if self.sync else {}
-        result = []
+        paired = RolloutFiles(self.sync.sync_root/"Tokki-SSH") if self.sync else None
+        pending,readings,visible = [],{},[]
         for thread,(host,name,updated) in entries.items():
-            events = records.get(thread,[])
+            ledger = records.get(thread,())
             activity = max(active.get(thread,0),desktop.get(thread,0))
-            if max(updated,activity)<now-3600*hours and not events and thread not in self.paths and thread not in synced:
+            if max(updated,activity)<now-3600*hours and not ledger and thread not in self.paths and thread not in synced:
                 continue
-            for path in self.paths.get(thread,()):
-                events.extend(self.read_tail(self.home/"sessions",path,now))
-            for path in synced.get(thread,()):
-                events.extend(self.read_tail(self.sync.sync_root/"Tokki-SSH",path,now))
-            session, counter_only = recent_session(thread,events,now)
+            logs = []
+            for files,paths in ((local,self.paths),(paired,synced)):
+                for path in paths.get(thread,()):
+                    try:
+                        logs.append(paired_log(files,path))
+                    except (OSError,ValueError):
+                        continue  # Recheck removed or unavailable files on the next refresh.
+            visible.append((thread,host,name,updated,activity))
+            # Only stamps and measurements survive a refresh, never raw event text.
+            source = Source(host,timeline_stamp(ledger),tuple(logs))
+            previous = self.readings.get(thread)
+            if previous and previous.source==source and previous.at<=now<previous.session.next_event:
+                readings[thread] = previous
+            else:
+                pending.append((thread,source,ledger))
+        readings.update(read_changes(pending,now))
+        self.readings = readings
+        result = []
+        for thread,host,name,updated,activity in visible:
+            reading = readings[thread]
+            # Activity and minute_tokens must not mutate the stored measurement.
+            session = copy(reading.session)
+            session.samples = reading.session.samples.copy()
             session.activity_at = max(session.activity_at,activity)
             if not session.samples and max(updated,session.activity_at)<now-3600*hours:
                 continue
             session.name = name
             session.model = session.selected or "—"
-            result.append((session,"远程 "+digest(host)[:4].upper(),updated,counter_only))
+            result.append((session,"远程 "+digest(host)[:4].upper(),updated,reading.counter_only))
         return result

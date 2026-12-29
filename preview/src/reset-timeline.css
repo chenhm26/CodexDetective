@@ -33,7 +33,7 @@
   content:""; flex:1 1 4px; min-width:4px; border-top:1px dashed var(--rule);
 }
 .estimated .reset-week::after { border-color:var(--warning); }
-.reset-track .reset-milestone strong { font-size:15px; }
+.quiet .reset-milestone strong { font-size:15px; }
 .reset-evidence summary {
   list-style:none; cursor:pointer; user-select:none; gap:5px;
   position:absolute; top:25px; right:var(--gap); font-size:13px;
@@ -59,8 +59,8 @@
   font-size:13px; padding:8px 0; border-top:1px solid var(--line); color:var(--text);
 }
 .reset-evidence time,.reset-evidence p { color:var(--muted); }
-.reset-evidence li span,.reset-milestone small { text-wrap:balance; }
-.reset-evidence bdi { white-space:nowrap; }
+.reset-evidence li span,.reset-milestone small,.reset-label strong { text-wrap:balance; }
+.reset-timeline bdi,.reset-week strong { white-space:nowrap; }
 .reset-evidence p { font-size:12px; margin:8px 0 0; line-height:1.6; }
 @media(max-width:1030px) {
   .reset-track { column-gap:12px; padding-right:120px; grid-template-columns:1fr 1.4fr 2fr; }

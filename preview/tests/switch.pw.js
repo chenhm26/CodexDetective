@@ -22,7 +22,7 @@ async page=>{
     await page.reload()
     await page.locator('.sessions .favorite').nth(1).click()
     await page.getByRole('searchbox').fill('订单')
-    await button('打开悬浮小窗').click()
+    await button('打开悬浮窗').click()
     await page.setViewportSize({width:292,height:151})
     await button('换任务').click()
     const list=page.locator('.mini-task')
@@ -55,7 +55,7 @@ async page=>{
     failed=false
     await list.first().waitFor()
     await page.keyboard.press('Escape')
-    await button('返回实时监控').click()
+    await button('返回主窗口').click()
     await page.setViewportSize({width:1100,height:730})
     await page.waitForFunction(()=>document.querySelector('.current .now-detail')?.textContent.includes('12.0'))
     const selected=page.locator('.sessions tr[data-selected=true]')
@@ -63,7 +63,7 @@ async page=>{
       throw Error('主窗跟随或筛选发生变化')
     const bounds=await selected.boundingBox(),area=await page.locator('.scroll').boundingBox()
     if(bounds.y<area.y||bounds.y+bounds.height>area.y+area.height+1)throw Error('还原后选中行在视野外')
-    return '小窗内选任务、同名项目、主窗筛选、远程搜索、键盘返回、重连和恢复定位'
+    return '悬浮窗内选任务、同名项目、主窗筛选、远程搜索、键盘返回、重连和恢复定位'
   }finally{
     await page.unroute('**/sessions/*')
   }

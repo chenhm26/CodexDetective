@@ -38,3 +38,25 @@ jobs:
       - run: python -B -m unittest -q
       - run: python -B -m unittest -q preview.test_history preview.test_live preview.test_cycles preview.test_monthly preview.test_pricing
       - run: python windows/build.py --output release/ci
+
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3 python3-cryptography python3-gi zstd ca-certificates \
+            gir1.2-gtk-3.0 gir1.2-webkit2-4.1 gir1.2-notify-0.7 desktop-file-utils \
+            dbus-x11 xvfb xauth fonts-wqy-microhei
+      - run: npm --prefix preview ci
+      - run: npm --prefix preview run offline
+      - run: /usr/bin/python3 -B -m unittest -q test_linux test_linux_build test_updates test_tokki test_desktop_actions test_ssh_sync preview.test_history
+      - run: dbus-run-session -- xvfb-run -a -s "-screen 0 1440x1000x24" /usr/bin/python3 -B linux/build.py --output release/ci
+      - run: cd release/ci && sha256sum -c *.deb.sha256

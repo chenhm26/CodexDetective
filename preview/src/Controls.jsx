@@ -21,16 +21,22 @@ export function SwitchRow({label,description,icon:Icon,checked,onChange}) {
       ref={({el})=>{
         // Framework7 exposes the outer label. Bind the visible caption to the actual checkbox.
         const input=el?.querySelector('input')
-        if(input) { input.id=id; input.setAttribute('aria-label',label) }
+        if(input) {
+          input.id=id
+          input.setAttribute('aria-label',label)
+          // Reflect tray changes and rejected saves without firing another change or losing focus.
+          if(input.checked!==checked) input.checked=checked
+        }
       }}/>
   </div>
 }
 
+const nativeAppearance=['macos','linux'].includes(document.getElementById('root').dataset.platform)
 const appearanceKey='detective.appearance'
 function loadAppearance() {
   try {
-    const {platform,settings}=document.getElementById('root').dataset
-    const saved=platform==='macos'?JSON.parse(settings||'{}').appearance:localStorage.getItem(appearanceKey)
+    const {settings}=document.getElementById('root').dataset
+    const saved=nativeAppearance?JSON.parse(settings||'{}').appearance:localStorage.getItem(appearanceKey)
     if(saved==='dark'||saved==='light') return saved
   } catch (error) {
     console.warn('无法读取外观偏好',error)
@@ -46,7 +52,7 @@ export function Appearance({value,setValue}) {
     if(next===value) return
     f7.setDarkMode(darkMode(next))
     setValue(next)
-    if(document.getElementById('root').dataset.platform==='macos') return
+    if(nativeAppearance) return
     try {
       localStorage.setItem(appearanceKey,next)
       setTemporary(false)

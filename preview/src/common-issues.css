@@ -1,0 +1,67 @@
+.issues-link { position:relative; }
+.issues-link b {
+  display:grid; place-items:center; margin-left:auto; border-radius:50%; width:18px; height:18px;
+  font-size:13px; background:var(--warning); color:var(--surface);
+}
+.common-issues {
+  width:min(100%,790px); margin:6px auto 24px; font-size:15px; line-height:1.6;
+  color:var(--text); overflow-wrap:anywhere;
+}
+.common-issues section { padding:22px 0; border-bottom:1px solid var(--rule); }
+.common-issues section:first-child { padding-top:0; }
+.issue-heading,.issue-heading label,.issue-heading>button,.pause-advice>button,.rule-result {
+  display:flex; align-items:center; gap:8px;
+}
+.issue-heading,.rule-result { justify-content:space-between; flex-wrap:wrap; }
+.issue-heading h2 { font-size:21px; }
+.issue-heading .switch-row { font-size:14px; gap:12px; }
+.common-issues label { cursor:pointer; }
+.common-issues h3 { font-size:17px; }
+.common-issues p { margin:8px 0 0; }
+.account-values {
+  display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px;
+  margin:12px 0 16px; padding:17px 22px; background:var(--surface); border-radius:14px;
+}
+.account-values dt { font-size:13px; color:var(--muted); }
+.account-values dd { margin:2px 0 0; font-size:21px; font-weight:600; color:var(--ink); }
+.account-advice { display:flex; align-items:flex-start; gap:8px; font-weight:550; color:var(--ink); }
+.account-advice svg { margin-top:2px; }
+.common-issues .warning { color:var(--warning); }
+.issue-heading>button,.pause-advice>button,.common-issues summary {
+  min-height:40px; color:var(--accent); font-size:14px; cursor:pointer; border-radius:5px;
+}
+.common-issues button:disabled { color:var(--muted); cursor:default; }
+.issue-heading button svg,.pause-advice button svg { width:16px; height:16px; }
+.rule-result { padding-top:14px; gap:12px; }
+.rule-result>div { flex:1 1 280px; }
+.rule-result p { margin-top:2px; font-weight:550; }
+.rule-result small,.common-issues .rule-limit,.common-issues details,.pause-advice span {
+  color:var(--muted); font-size:13px;
+}
+.rule-result .button {
+  flex:none; width:auto; --f7-button-height:38px; --f7-button-padding-horizontal:17px;
+  --f7-button-font-size:15px; --f7-button-text-color:var(--accent);
+}
+.rule-result .button.button-fill { color:var(--surface); background:var(--accent); }
+.rules-confirm .primary:enabled:hover { background:var(--accent); }
+.common-issues .rule-limit { margin-top:12px; }
+.rules-confirm ul { padding-left:20px; font-size:14px; line-height:1.6; overflow-wrap:anywhere; }
+.rules-confirm li+li { margin-top:7px; }
+.pause-advice p { user-select:text; }
+.pause-advice button { margin-top:6px; }
+.common-issues details { padding-top:10px; }
+.common-issues summary { line-height:40px; }
+@media(max-width:1199px) {
+  .issues-link b { position:absolute; top:4px; right:6px; }
+}
+@media(max-width:620px) {
+  .common-issues { font-size:14px; }
+  .issue-heading h2 { font-size:18px; }
+  .issue-heading .switch-row { flex:1 0 100%; }
+  .account-values { display:block; padding:10px 14px; margin:4px 0 12px; }
+  .account-values div { display:flex; align-items:center; justify-content:space-between; min-height:38px; }
+  .account-values div+div { border-top:1px solid var(--line); }
+  .account-values dd { font-size:16px; }
+  .rule-result .button { width:100%; --f7-button-height:44px; }
+  .issues-link b { width:14px; height:14px; top:0; right:0; font-size:11px; }
+}

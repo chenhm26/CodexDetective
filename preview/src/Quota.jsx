@@ -11,7 +11,7 @@ import {pace} from './insights.mjs'
 import { resetSummary, timeUntil } from './resets.mjs'
 import { freshMeter, quotaLow } from './alerts.mjs'
 
-const planName = plan => plan ? plan[0].toUpperCase()+plan.slice(1).replaceAll('_',' ') : '套餐未知'
+const planName = (plan,suffix='') => plan ? plan[0].toUpperCase()+plan.slice(1).replaceAll('_',' ')+suffix : '套餐未知'
 const timestamp = at => dayLabel(new Date(at*1000)).slice(5)+' '+clock(at).slice(0,5)
 const pct = n => Number(n.toFixed(2))+'%'
 const decimal = n => Number.isFinite(n)?n.toLocaleString('zh-CN',{maximumFractionDigits:2}):'—'
@@ -22,17 +22,25 @@ export function QuotaLink({table,open,prefs}) {
   const meter=table.meter
   const alert=table.resets&&resetSummary(table.resets,meter?.plan,timestamp)
   if(!meter&&!alert?.announced) return null
+  const name=meter?planName(meter.plan,' 套餐'):'重置预告'
+  const period=meter&&windowName(meter.minutes)
+  const label=meter&&(freshMeter(meter,table.time)?period+'额度剩余':'上次 · '+period+'余量')
+  const remaining=meter&&pct(100-meter.used)
+  const note=alert?.referenceDays?'（历史参考，低置信度）':alert?.estimated?'（AI 估算，低置信度）':''
+  const notice=alert?.announced&&'额度重置预告 · '+alert.label+note
+  const description=[name,meter&&label+' '+remaining,notice].filter(Boolean).join('，')
   return <button className="quota-link" data-low={quotaLow(meter,table.time,prefs)||undefined} aria-label="查看订阅额度" onClick={open}
-    title={alert?.announced?'额度重置预告 · '+alert.label:'订阅额度 · '+timestamp(meter.at)+' 回报'}>
-    <span className="quota-name">{alert?.announced?<BellRing aria-label="有重置预告"/>:<Wallet/>}
-      {meter?planName(meter.plan)+' 套餐':'重置预告'}
-      {meter&&alert?.announced&&<span className="reset-alert">有预告</span>}
+    aria-description={description}
+    title={notice||'订阅额度 · '+timestamp(meter.at)+' 回报'}>
+    <span className="quota-name">{alert?.announced?<BellRing aria-hidden="true"/>:<Wallet aria-hidden="true"/>}
+      <span className="quota-caption">
+        <span>{name}</span>
+        {meter&&alert?.announced&&<span className="reset-alert">有预告</span>}
+      </span>
       <ChevronRight aria-hidden="true"/>
     </span>
     {meter&&<>
-      <span className="quota-left">{table.time-meter.at>900?'上次':''}{windowName(meter.minutes)}额度剩余
-        <b>{pct(100-meter.used)}</b>
-      </span>
+      <span className="quota-left"><span>{label}</span><b>{remaining}</b></span>
       <progress value={100-meter.used} max="100" aria-label="剩余额度"/>
     </>}
   </button>
@@ -41,7 +49,7 @@ export function QuotaLink({table,open,prefs}) {
 function Outlook({w,now,identified}) {
   if(identified===false) return <small>账号未确认，暂不预测</small>
   const result=pace(w,now)
-  return result.at?<small className="warning">照此速度，预计 {timestamp(result.at)} 用完</small>:
+  return result.at?<small className="warning"><span>照此速度，</span><span>预计 {timestamp(result.at)} 用完</span></small>:
     <small title="至少 20 批，覆盖 5 分钟，已用比例增加至少 5 个百分点">{result.text}</small>
 }
 
@@ -57,8 +65,10 @@ function WindowMeter({w,report,now,stale,prefs}) {
       {!w.expired && <><span>剩余</span><progress aria-label={windowName(w.minutes)+'额度剩余'}
         max="100" value={100-w.used}/></>}
     </div>
-    <small title={'已用 '+pct(w.used)}>{timestamp(w.reset)} 重置
-      {!w.expired&&w.reset>now?' · 还有 '+timeUntil(w.reset-now):''}</small>
+    <small className="meter-note" title={'已用 '+pct(w.used)}>
+      <span>{timestamp(w.reset)} 重置</span>
+      {!w.expired&&w.reset>now&&<span>还有 {timeUntil(w.reset-now)}</span>}
+    </small>
     {active&&<Outlook w={w} now={now} identified={report.identified}/>}
   </div>
 }
@@ -67,7 +77,7 @@ export function Meters({report,stale,live,now,prefs}) {
   const month=monthlyMeter(report?.monthly,now)
   const amount=n=>month?.unit==='usd'?usd(n):decimal(n)+' 积分'
   if(!report) return <p className="notice">尚未收到套餐回报，仍可对比相同用量的 API 价格。</p>
-  return <div className="quota-meters">
+  return <div className="quota-meters" data-windows={report.windows.length}>
     <div>
       <small>订阅套餐</small>
       <strong>{planName(report.plan)}</strong>
@@ -78,17 +88,20 @@ export function Meters({report,stale,live,now,prefs}) {
       <small>官方月限额{month && stale?' · 上次回报':''}</small>
       {!month?<><strong>未提供</strong><small>下方按实测记录统计用量</small></>:
         month.expired?<><strong>待更新</strong><small>{timestamp(month.reset)} 已到期</small></>:
-        month.unlimited?<><strong>不限额</strong><small>已用 {amount(month.used)} · {timestamp(month.reset)} 重置</small></>:
-        <><div className="meter-value">
+        month.unlimited?<strong>不限额</strong>:
+        <div className="meter-value">
           <strong className={month.remaining<=10?'warning':'good'}>{pct(month.remaining)}</strong>
           <span>剩余</span><progress aria-label="官方月限额剩余" max="100" value={month.remaining}/>
-        </div>
-        <small>已用 {amount(month.used)} / {amount(month.limit)} · {timestamp(month.reset)} 重置</small></>}
+        </div>}
+      {month&&!month.expired&&<small className="meter-note">
+        <span>已用 {amount(month.used)}{!month.unlimited&&' / '+amount(month.limit)}</span>
+        <span>{timestamp(month.reset)} 重置</span>
+      </small>}
     </div>
     <div>
       <small>额外积分余额</small>
       <strong>{report.unlimited?'不限量':decimal(report.balance)}</strong>
-      <small>与套餐额度分开计算</small>
+      <small>与套餐分开计算</small>
     </div>
   </div>
 }

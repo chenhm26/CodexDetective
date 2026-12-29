@@ -70,6 +70,8 @@
 .daily :is(th,td):nth-child(n+3), .performance :is(th,td):nth-child(n+2) { text-align:right; }
 .daily td:nth-child(2), .performance td:first-child { white-space:normal; overflow-wrap:anywhere; padding-block:7px; }
 .diagnosis { display:flex; align-items:flex-start; gap:12px; color:var(--muted); font-size:14px; line-height:1.65; padding:16px; }
+.diagnosis>div { min-width:0; overflow-wrap:anywhere; }
+.diagnosis+.empty { height:auto; }
 .diagnosis b { margin-right:14px; color:var(--ink); }
 .diagnosis svg, .diagnosis summary { color:var(--accent); }
 .diagnosis.flagged svg, .diagnosis.flagged p { color:var(--warning); margin:4px 0; }

@@ -1,11 +1,13 @@
 """Index measured paired-session usage without storing conversations or account data."""
 import math
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 
 from preview.history import digest, identity
-from preview.remote_live import catalog, local_file, local_tail, matching_logs, recent_session, timeline
-from preview.usage_stream import inside_folder, tag
+from preview.remote_live import (catalog, local_file, local_tail, matching_logs, paired_log,
+                                 recent_session, timeline)
+from preview.usage_stream import RolloutFiles, tag
 from pricing import valid_counts
 
 
@@ -72,6 +74,8 @@ class RemoteHistory:
                 local.update(r[0] for r in db.execute("SELECT id FROM threads"))
         with closing(sqlite3.connect(path.as_uri()+"?mode=ro",uri=True,timeout=.3)) as db:
             entries = catalog(db,local,now)
+            if not entries:
+                return {},{},{}
             providers = {}
             if any(r[1]=="model_provider" for r in db.execute("PRAGMA table_info(local_thread_catalog)")):
                 for host,thread,provider in db.execute("SELECT host_id,thread_id,model_provider FROM local_thread_catalog"):
@@ -82,44 +86,53 @@ class RemoteHistory:
     def sync(self,db,since,now,labels,skipped):
         entries,providers,ledger = self.sources(now)
         self.updated = {thread:item[2] for thread,item in entries.items()}
-        local = self.home/"sessions"
-        paths = matching_logs(local,entries) if entries else {}
+        if not entries:
+            self.processed.clear()
+            return math.inf
+        local = RolloutFiles(self.home/"sessions")
+        paths = matching_logs(local.base,entries)
         sync = self.collector
-        cached = sync.files(entries,now,since=since) if sync and entries else {}
+        cached = sync.files(entries,now,since=since) if sync else {}
+        paired = RolloutFiles(sync.sync_root/"Tokki-SSH") if sync else None
         changed = math.inf
         processed = {}
-        for thread,(host,name,_) in entries.items():
-            key = digest(thread)[:16]
-            device = "远程 "+digest(host)[:4].upper()
-            labels[key] = dict(name=name,device=device,origin="remote-control",finished=None)
-            events = ledger.get(thread,[])
-            sources = [(local,p) for p in paths.get(thread,())]
-            if sync:
-                sources.extend((sync.sync_root/"Tokki-SSH",p) for p in cached.get(thread,()))
-            if not sources and not events:
-                continue
-            try:
-                stamps = []
-                for root,path in sources:
-                    stat = path.lstat()
-                    if stat.st_nlink!=1 or not local_file(path) or not inside_folder(path,root):
-                        raise OSError("invalid usage path")
-                    stamps.append((path,stat.st_size,stat.st_mtime_ns))
-                stamp = host,stamps,hash(tuple(events)),since
-                if self.processed.get(thread)==stamp:
-                    processed[thread] = stamp
+
+        def read_part(source):
+            path,version = source
+            return list(local_tail(path,version,now,since=since))
+
+        # On first use, a single thread can span many daily files. Keep the
+        # original order and finish reading all its parts before starting a write.
+        with ThreadPoolExecutor(max_workers=4,thread_name_prefix="paired-history") as pool:
+            for thread,(host,name,_) in entries.items():
+                key = digest(thread)[:16]
+                device = "远程 "+digest(host)[:4].upper()
+                labels[key] = dict(name=name,device=device,origin="remote-control",finished=None)
+                events = ledger.get(thread,[])
+                if not events and thread not in paths and thread not in cached:
                     continue
-                for _,path in sources:
-                    events.extend(local_tail(path,now,since=since))
-                session,provisional = recent_session(thread,events,now,since=since)
-            except (OSError,ValueError,OverflowError,RuntimeError):
-                skipped.append(now)
-                continue
-            if session.calls:
-                with db:
-                    changed = min(changed,self.save(db,key,device,providers.get(thread,""),session,provisional))
-            if not session.pending_usage:
-                processed[thread] = stamp
+                try:
+                    stamps = [paired_log(local,p) for p in paths.get(thread,())]
+                    stamps.extend(paired_log(paired,p) for p in cached.get(thread,()))
+                    stamp = host,stamps,hash(tuple(events)),since
+                    previous = self.processed.get(thread)
+                    if previous and previous[0]==stamp and now<previous[1]:
+                        processed[thread] = previous
+                        continue
+                    if previous is None and len(stamps)>1:
+                        for part in pool.map(read_part,stamps):
+                            events.extend(part)
+                    else:
+                        for path,version in stamps:
+                            events.extend(local_tail(path,version,now,since=since))
+                    session,provisional = recent_session(thread,events,now,since=since)
+                except (OSError,ValueError,OverflowError,RuntimeError):
+                    skipped.append(now)
+                    continue
+                if session.calls:
+                    with db:
+                        changed = min(changed,self.save(db,key,device,providers.get(thread,""),session,provisional))
+                processed[thread] = stamp,session.next_event
         self.processed = processed
         return changed
 

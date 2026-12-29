@@ -8,11 +8,12 @@ import time
 from collections import deque
 from pathlib import Path
 
-from desktop_actions import DesktopActions, allowed_external, parse_request
+from desktop_actions import DesktopActions, open_external, parse_request
 from updates import INSTALLER, PORTABLE
-from monitor_settings import NOTICES, Preferences, allowed_notice, notice_title
+from monitor_settings import NOTICES, allowed_notice, notice_title
 from window_frame import COMMANDS, enable_drag_regions, install_frame, post_command, post_resize
 from window_tray import TrayWindow
+from windows_account import AccountWatch
 
 WEBVIEW_HELP = "未能启动 Microsoft Edge WebView2。请安装或修复 WebView2 运行时，再打开侦探姬。"
 
@@ -24,8 +25,9 @@ def show_system_notice(tray, icons, settings, kind, *, compact, visible, minimiz
     if not allowed_notice(settings, kind, time.time()):
         return
     tray.Visible = True
-    icon = icons.Warning if kind in ("diff", "low") else getattr(icons, "None")
+    icon = icons.Warning if kind in ("diff", "low", "account") else getattr(icons, "None")
     tray.ShowBalloonTip(5000, notice_title(kind), NOTICES[kind], icon)
+    return True
 
 
 def load_runtime():
@@ -132,7 +134,7 @@ def run_window(url, title, icon, profile, instance, server, check):
     loaded = False
     probe = None
     requests = deque()
-    prefs = Preferences(profile)
+    prefs = server.preferences
     template = server.page
     server.page = prefs.embed(template)
 
@@ -147,30 +149,48 @@ def run_window(url, title, icon, profile, instance, server, check):
 
     def save_preferences(value):
         prefs.save(value)
+        tools.set_auto_check(not check and prefs.auto_check)
         server.page = prefs.embed(template)
 
-    tray = TrayWindow(form, prefs, send, save_preferences, scale)
+    tray = TrayWindow(form, prefs, send, save_preferences, scale, browser=browser)
     tools = DesktopActions(server, send, lambda action: select_file(form, action),
                            lambda value: setattr(form, "TopMost", value), tray.set_compact,
                            auto_check=not check and prefs.auto_check)
+    account = AccountWatch(tools.worker.submit, send)
+
+    def notify(kind):
+        if show_system_notice(tray.icon, ToolTipIcon, prefs.value, kind,
+                              compact=tray.compact, visible=form.Visible,
+                              minimized=form.WindowState == FormWindowState.Minimized):
+            tray.balloon_kind = kind
+            return True
+        return False
 
     def navigation(sender, args):
         args.Cancel = args.Uri != url
 
     def external(sender, args):
         args.Handled = True
-        if args.IsUserInitiated and not check and allowed_external(args.Uri):
-            os.startfile(args.Uri)
+        if args.IsUserInitiated and not check:
+            open_external(args.Uri, os.startfile, send)
 
     def message(sender, args):
         data = parse_request(url, args.Source, args.WebMessageAsJson)
         if data and (not check or data["action"] in ("pin", "records")):
+            if data["action"] == "sync.control":
+                if server.resets and server.resets.sync:
+                    send({"deviceSync":server.resets.sync.control(data["op"], data["code"])})
+                return
             if data["action"] == "preferences":
                 # Commit the preference before the very next X or Alt+F4.
                 try:
-                    save_preferences(data["value"])
+                    tray.save_preferences(data["value"])
                 except (OSError, ValueError):
-                    send({"monitorError": "偏好未保存", "closeAction": prefs.value.get("closeAction", "ask")})
+                    send({**prefs.save_error(), "closeAction": prefs.value.get("closeAction", "ask"),
+                          "watchAccount": prefs.watch_account})
+                return
+            if data["action"] == "window.outline":
+                tray.set_outline(data["mask"])
                 return
             if data["action"] in COMMANDS or data["action"] == "window.resize":
                 if frame is not None:
@@ -192,7 +212,7 @@ def run_window(url, title, icon, profile, instance, server, check):
                 tray.enable()
                 tray.icon.Visible = True
             tray.prompting = False
-            tray.set_compact(False)
+            tray.apply_layout(False)
             loaded = True
             last_maximized = None
             opening.Hide()
@@ -213,7 +233,7 @@ def run_window(url, title, icon, profile, instance, server, check):
         # Keep the native title bar unless both drag regions and our own frame work.
         if not check and enable_drag_regions(core.Settings):
             try:
-                frame = install_frame(hwnd, grip)
+                frame = install_frame(hwnd, grip, lambda: tray.compact)
             except OSError as exc:
                 import logging
                 logging.getLogger(__name__).warning("Keeping standard window frame: %s", exc)
@@ -246,9 +266,7 @@ def run_window(url, title, icon, profile, instance, server, check):
                         if tray.exiting:
                             return
                     elif data["action"] == "notice":
-                        show_system_notice(tray.icon, ToolTipIcon, prefs.value, data["kind"],
-                                           compact=tray.compact, visible=form.Visible,
-                                           minimized=form.WindowState == FormWindowState.Minimized)
+                        notify(data["kind"])
                     else:
                         tools.request(data)
                 except Exception as exc:
@@ -258,7 +276,12 @@ def run_window(url, title, icon, profile, instance, server, check):
                         send({"closeError": "窗口操作失败，请重试。"})
                     else:
                         send({"id":data["id"], "error":f"桌面操作失败（{type(exc).__name__}），请重试。"})
-            tools.tick(time.monotonic())
+            now = time.monotonic()
+            tools.tick(now)
+            if not check:
+                account.tick(now, enabled=prefs.watch_account)
+                tray.set_update(tools.update_version)
+                prefs.notify_update(tools.pending_update, notify)
         if not check and instance.activated():
             tray.show_main()
         if (check or not loaded) and time.monotonic() > deadline:

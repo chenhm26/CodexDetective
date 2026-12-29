@@ -11,7 +11,7 @@ export function ClosePrompt({closing,chooseClose}){
   useLayoutEffect(()=>{primary.current.focus()},[])
   const cancel=()=>chooseClose('cancel')
   return <Dialog title="关闭主窗口" variant="close-prompt" close={cancel}>
-    <p>最小化后，悬浮小窗会继续显示速度。单击右下角的托盘图标可返回主窗口。</p>
+    <p>最小化后，悬浮窗会继续显示速度。单击右下角的托盘图标可返回主窗口。</p>
     <p>直接退出会停止监控。</p>
     <div className="remember-close">
       <label><input type="checkbox" checked={remember} disabled={closing.pending}
@@ -35,19 +35,19 @@ export function WindowResize({start}){
     start(edge)
   }
   return <div className="window-resize" aria-hidden="true">
-    {directions.map(edge=><span key={edge} style={{gridArea:edge,cursor:edge+'-resize'}}
+    {directions.map(edge=><span key={edge} data-edge={edge} style={{gridArea:edge,cursor:edge+'-resize'}}
       onPointerDown={event=>press(event,edge)}/>)}
   </div>
 }
 
-export function WindowControls({maximized,compact,command}){
+export function WindowControls({maximized,command}){
   const size=maximized?'还原窗口':'最大化窗口'
   return <div className="window-controls" role="group" aria-label="窗口控制">
     <button type="button" aria-label="最小化窗口" title="最小化窗口" onClick={()=>command('minimize')}><Minus/></button>
     <button type="button" aria-label={size} title={size} onClick={()=>command('toggle')}>
       {maximized?<Copy/>:<Square/>}
     </button>
-    <button type="button" aria-label="关闭窗口" title={compact?'收起到托盘，继续监控':'关闭窗口'}
+    <button type="button" aria-label="关闭窗口" title="关闭窗口"
       onClick={()=>command('close')}><X/></button>
   </div>
 }

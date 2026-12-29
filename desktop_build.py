@@ -1,4 +1,4 @@
-"""Shared build inputs for the two native desktop packages."""
+"""Shared build inputs for the native desktop packages."""
 
 import gzip
 import subprocess
@@ -17,15 +17,23 @@ def client_notices(root):
 def shared_licenses(root):
     go = Path(subprocess.check_output(["go", "env", "GOROOT"], text=True).strip())
     files = {"Go": go / "LICENSE"}
+    for file in metadata.distribution("cryptography").files:
+        if file.name.startswith("LICENSE"):
+            files["cryptography / "+file.name] = file.locate()
     if sys.version_info < (3,14):
         for file in metadata.distribution("backports.zstd").files:
             if file.name in ("LICENSE.txt","LICENSE_zstd.txt"):
                 files["backports.zstd / "+file.name] = file.locate()
+    return {**web_licenses(root), **files}
+
+
+def web_licenses(root):
+    files = client_notices(root)
     for name in ("react", "react-dom", "lucide-react", "scheduler", "number-flow", "@number-flow/react",
                  "esm-env", "fflate", "framework7", "framework7-react", "dom7", "htm", "path-to-regexp",
                  "ssr-window", "swiper"):
         files[name] = next((root / "preview/node_modules" / name).glob("LICENSE*"))
-    return {**client_notices(root), **files}
+    return files
 
 
 def desktop_files(page, destination):

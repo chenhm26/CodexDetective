@@ -5,7 +5,7 @@ import { formatUSD } from './quota.mjs'
 import { cadence, presets, scaleFor, tierFor } from './motion.mjs'
 import { performer, prepareEffects } from './performer.mjs'
 import { drawGauge, drawTrend, plotIndex, trendScale } from './panel.mjs'
-import { clock, count, formatSpeed, isRemote, modelIssue, recentRates, remoteTime, sessionLabel, splitName, taskDetail } from './sessions.mjs'
+import { clock, count, formatSpeed, isRemote, modelIssue, peakModelText, recentRates, remoteTime, sessionLabel, splitName, taskDetail } from './sessions.mjs'
 
 function image(url) {
   const img = new Image()
@@ -13,6 +13,7 @@ function image(url) {
   return img.decode().then(() => img)
 }
 
+export const dragonImage='./dragon.png'
 let sprites
 export function Mascot({rate,combined,paused,stale}) {
   const canvas = useRef(null)
@@ -28,7 +29,7 @@ export function Mascot({rate,combined,paused,stale}) {
   const label='白发龙娘小叽 · '+(stale?'等待更新':paused?'动画已暂停':
     scope+' · '+reading+' · '+presets[band].name)
   useEffect(()=>{
-    sprites ??= Promise.all([image('./monitor.png'), image('./dragon.png')])
+    sprites ??= Promise.all([image('./monitor.png'), image(dragonImage)])
       .then(([monitor,dragon])=>({monitor:prepareEffects(monitor),dragon}))
     sprites.then(setAssets).catch(error=>{console.error(error);setFailed(true)})
   },[])
@@ -75,7 +76,7 @@ function useChartAppearance(draw,canvas) {
   },[canvas])
 }
 
-function Trend({session}) {
+function Trend({session,setupGuide}) {
   const chart=useRef(null)
   const [index,setIndex]=useState(-1)
   const calls=(session?.recent??[]).filter(c=>Number.isFinite(c.batch))
@@ -113,7 +114,11 @@ function Trend({session}) {
         onPointerMove={point} onPointerDown={point} onPointerLeave={()=>setIndex(-1)}
         onFocus={()=>setIndex(old=>old<0?last:old)} onBlur={()=>setIndex(-1)} onKeyDown={move}>
         <canvas aria-hidden="true" ref={chart}/>
-        {missing&&<span className="no-remote-speed">近 60 秒暂无输出计数，未计入合计</span>}
+        {missing&&<span className="no-remote-speed">
+          近 60 秒暂无输出计数，未计入合计
+          {setupGuide&&<button className="guide-link" aria-haspopup="dialog" onClick={setupGuide}>
+            <CircleHelp aria-hidden="true"/>如何添加 SSH 连接</button>}
+        </span>}
       </div>
     </div>
   </div>
@@ -147,7 +152,8 @@ function Gauge({rate,combined,setCombined,speeds,filtered,dense,selected}) {
   </div>
 }
 
-export function Instrument({speeds,selected:s,paused,stale,combined,setCombined,captureGuide,time,filtered,dense}){
+export function Instrument({speeds,selected:s,paused,stale,combined,setCombined,captureText,captureGuide,time,filtered,dense,
+  speedHelp,showHelp}){
   const raw=stale?null:combined?speeds?.total:s?.rate
   const rate=Number.isFinite(raw)?Number(formatSpeed(raw)):null
   return <section className="instrument" aria-label="实时速度">
@@ -157,17 +163,21 @@ export function Instrument({speeds,selected:s,paused,stale,combined,setCombined,
         <h2 title={sessionLabel(s)} aria-label={sessionLabel(s)}>{isRemote(s)&&<span className="device-mark">{s.device}</span>}<TaskName name={s?.name??'暂无会话'}/></h2>
         {s&&<div className="now-detail">
           <strong>{s.finished?'近 60 秒':'当前'} {stale?'—':formatSpeed(s.rate)} tok/s</strong>
+          {s.peak&&<span className="selected-peak" title={'纪录模型 · '+peakModelText(s.peak.model)}>
+            <span>最高 {formatSpeed(s.peak.speed/10)} tok/s</span> · {peakModelText(s.peak.model,true)}
+          </span>}
           <span>{stale?'实时读数已暂停':taskDetail(s,time)}
-            {!stale&&s.finished&&s.endedAt!=null&&' · '+clock(s.endedAt)}{isRemote(s)&&s.sshState==='local'&&s.minute_tokens==null?' · 未匹配 SSH':''}</span>
+            {!stale&&s.finished&&s.endedAt!=null&&' · '+clock(s.endedAt)}{speedHelp&&' · '+speedHelp.label}</span>
         </div>}
       </div>
-      <Trend session={s} key={s?.key}/>
+      {stale?<div className="trend"><span>等待新的速度数据</span></div>:
+        <Trend session={s} key={s?.key} setupGuide={speedHelp?.setup?showHelp:null}/>}
       <div className="model-row"><span>请求模型</span><b title={s?.requested}>{s?.requested??'—'}</b></div>
       <div className={'model-row verdict-row'+(modelIssue(s?.status)?' mismatch':'')} title={s?.source}
         key={s?.key+'-'+s?.status}>
         <span>回包模型</span><b title={s?.reported}>{s?.reported??'—'}</b>
         {captureGuide && ['未采集','未返回模型'].includes(s?.reported)
-          ? <button className="guide-link" aria-label="如何采集" onClick={captureGuide}><CircleHelp/>如何采集</button>
+          ? <button className="guide-link" aria-label={captureText} onClick={captureGuide}><CircleHelp/>{captureText}</button>
           : s&&<Audit status={s.status}/>}
       </div>
     </div>

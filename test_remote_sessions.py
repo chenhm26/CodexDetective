@@ -107,6 +107,148 @@ class RemoteLiveTests(unittest.TestCase):
         self.assertEqual(len(self.live()["rows"]),1)
         self.assertFalse(self.catalog.exists())
 
+    def test_paired_tail_reuses_only_unchanged_measurements_until_exact_expiry(self):
+        from preview.remote_live import RemoteLive, recent_session
+        path = self.home / "sessions/1970/01/01" / self.log.name
+        path.parent.mkdir(parents=True)
+        path.write_bytes(batch(42,30,30)+batch(97,60,90))
+        live = RemoteLive(self.home)
+        def tokens(now):
+            session, _, _, _ = live.read({},now,1)[0]
+            return session.minute_tokens(now)
+        with patch("preview.remote_live.recent_session", wraps=recent_session) as replay:
+            self.assertEqual([tokens(t) for t in (100,101,101.99)], [90,90,90])
+            self.assertEqual(replay.call_count,1)
+            self.assertEqual(tokens(102),60)
+            self.assertEqual(tokens(101),90)
+            with path.open("ab") as stream:
+                stream.write(batch(103,20,110))
+            self.assertEqual([tokens(t) for t in (102,103)], [60,80])
+            path.write_bytes(batch(99,10,10))
+            self.assertEqual(tokens(104),10)
+            path.unlink()
+            self.assertEqual(tokens(105),0)
+
+    def test_unchanged_ledger_reuses_only_its_own_reading_and_keeps_no_payload(self):
+        from preview.remote_live import RemoteLive, recent_session
+        live = RemoteLive(self.home)
+        def sample(tokens):
+            data = json.loads(batch(80,tokens,tokens))
+            data["payload"]["extra"] = "private-body"
+            return json.dumps(data)
+        with closing(sqlite3.connect(self.catalog)) as db,db:
+            db.execute("INSERT INTO local_thread_catalog VALUES('host-private','next','Next',92,'test',0)")
+            db.execute("CREATE TABLE thread_timeline_ledger(host_id,thread_id,payload_json)")
+            db.executemany("INSERT INTO thread_timeline_ledger VALUES('host-private',?,?)",
+                           [("other-pc",sample(120)),("next",batch(91,70,70,"next"))])
+        def tokens(now):
+            return {s.thread:s.minute_tokens(now) for s,_,_,_ in live.read({},now,1)}
+        with patch("preview.remote_live.recent_session",wraps=recent_session) as replay:
+            for now in (100,101,102):
+                self.assertEqual(tokens(now),{"other-pc":120,"next":70})
+            self.assertEqual(replay.call_count,2)
+            self.assertNotIn("private-body",repr(live.readings))
+            with closing(sqlite3.connect(self.catalog)) as db,db:
+                db.execute("UPDATE thread_timeline_ledger SET payload_json=? WHERE thread_id='other-pc'",
+                           (sample(240),))
+            self.assertEqual(tokens(103),{"other-pc":240,"next":70})
+            self.assertEqual(replay.call_count,3)
+            with closing(sqlite3.connect(self.catalog)) as db,db:
+                db.execute("UPDATE local_thread_catalog SET missing_candidate=1 WHERE thread_id='other-pc'")
+            self.assertEqual(tokens(104),{"next":70})
+            self.assertNotIn("other-pc",live.readings)
+            self.assertEqual(tokens(151),{"next":0})
+
+    def test_file_and_ledger_replay_tracks_context_expiry_and_source_removal(self):
+        from preview.remote_live import RemoteLive
+        path = self.home/"sessions/1970/01/01"/self.log.name
+        path.parent.mkdir(parents=True)
+        path.write_bytes(record(41,"turn_context",{"turn_id":"t1","model":"chosen"})+batch(80,60,60))
+        live = RemoteLive(self.home)
+        def reading(now):
+            session = live.read({},now,1)[0][0]
+            return session.selected,session.minute_tokens(now)
+        self.assertEqual(reading(100),("chosen",60))
+        self.assertEqual(reading(101),("",60))
+        with closing(sqlite3.connect(self.catalog)) as db,db:
+            db.execute("CREATE TABLE thread_timeline_ledger(host_id,thread_id,payload_json)")
+            db.execute("INSERT INTO thread_timeline_ledger VALUES('host-private','other-pc',?)",
+                       (batch(94,40,100).decode(),))
+        self.assertEqual(reading(102),("",100))
+        path.unlink()
+        self.assertEqual(reading(103),("",40))
+        with closing(sqlite3.connect(self.catalog)) as db,db:
+            db.execute("DELETE FROM thread_timeline_ledger")
+        self.assertEqual(reading(104),("",0))
+
+    def test_paired_replay_decodes_each_record_once_and_ignores_extra_content(self):
+        from preview.remote_live import recent_session
+        raw = json.loads(batch(80,120,120))
+        raw["payload"]["usage"]["input_tokens"] = {"private-body":"invalid"}
+        events = [event(75,"task_started",turn_id="t1"),json.dumps(raw),batch(90,60,180)]
+        with patch("preview.remote_live.json.loads",wraps=json.loads) as decode:
+            session,_ = recent_session("other-pc",events,100)
+        self.assertEqual((session.minute_tokens(100),session.batch_rate),(180,6))
+        self.assertEqual(decode.call_count,len(events))
+        self.assertNotIn("private-body",repr(session.calls))
+
+    def test_ledger_reuse_survives_file_discovery_and_does_not_mask_new_logs(self):
+        from preview.remote_live import RemoteLive, recent_session
+        with closing(sqlite3.connect(self.catalog)) as db,db:
+            db.execute("CREATE TABLE thread_timeline_ledger(host_id,thread_id,payload_json)")
+            db.execute("INSERT INTO thread_timeline_ledger VALUES('host-private','other-pc',?)",
+                       (batch(85,30,30),))
+        live = RemoteLive(self.home)
+        with patch("preview.remote_live.recent_session",wraps=recent_session) as replay:
+            for now in (100,110):
+                self.assertEqual(live.read({},now,1)[0][0].minute_tokens(now),30)
+            self.assertEqual(replay.call_count,1)
+            path = self.home/"sessions/1970/01/01"/self.log.name
+            path.parent.mkdir(parents=True)
+            path.write_bytes(batch(118,50,80))
+            self.assertEqual(live.read({},120,1)[0][0].minute_tokens(120),80)
+
+    def test_invalid_ledger_text_cannot_hide_other_paired_or_local_batches(self):
+        from preview.remote_history import RemoteHistory
+        broken = json.loads(batch(81,500,500))
+        broken["payload"]["response_id"] = "\ud800"
+        with closing(sqlite3.connect(self.catalog)) as db,db:
+            db.execute("CREATE TABLE thread_timeline_ledger(host_id,thread_id,payload_json)")
+            db.executemany("INSERT INTO thread_timeline_ledger VALUES('host-private','other-pc',?)",
+                           [(batch(80,30,30),),(json.dumps(broken),)])
+        self.h.remote_usage = RemoteHistory(self.home)
+        self.h.sync(100)
+        self.assertEqual([r["minute_tokens"] for r in self.live()["rows"]],[60,30])
+        self.assertEqual(self.h.query({},100)["total"]["tokens"],90)
+
+    def test_history_ignores_a_ledger_without_paired_threads(self):
+        from preview.remote_history import RemoteHistory
+        with closing(sqlite3.connect(self.catalog)) as db,db:
+            db.execute("UPDATE local_thread_catalog SET missing_candidate=1 WHERE host_id='host-private'")
+        self.h.remote_usage = RemoteHistory(self.home)
+        with patch("preview.remote_history.timeline",side_effect=AssertionError("unexpected scan")):
+            self.h.sync(100)
+        self.assertEqual(self.h.query({},100)["total"]["tokens"],60)
+
+    def test_new_paired_ledger_evidence_overrides_cached_file_measurement(self):
+        from preview.remote_live import RemoteLive
+        path = self.home / "sessions/1970/01/01" / self.log.name
+        path.parent.mkdir(parents=True)
+        path.write_bytes(token_count(80,70,230))
+        live = RemoteLive(self.home)
+        self.assertEqual(live.read({},100,1)[0][0].minute_tokens(100),70)
+        with closing(sqlite3.connect(self.catalog)) as db,db:
+            db.execute("CREATE TABLE thread_timeline_ledger(host_id,thread_id,payload_json)")
+            db.execute("INSERT INTO thread_timeline_ledger VALUES('host-private','other-pc',?)",
+                       (batch(83,120,280).decode(),))
+        self.assertEqual(live.read({},101,1)[0][0].minute_tokens(101),120)
+
+    def test_bad_remote_turn_metadata_cannot_hide_valid_output(self):
+        from preview.remote_live import recent_session
+        context = record(78,"turn_context",{"turn_id":"t1","effort":["invalid"]})
+        session, _ = recent_session("other-pc",[context,batch(80,120,120)],100)
+        self.assertEqual(session.minute_tokens(100),120)
+
     def test_aliased_home_keeps_local_and_paired_usage(self):
         from preview.remote_history import RemoteHistory
         # Like a Windows short profile name, this spelling changes on resolve().
@@ -124,6 +266,120 @@ class RemoteLiveTests(unittest.TestCase):
         self.assertEqual(self.h.query({},100)["total"]["tokens"],180)
         self.assertEqual([r["minute_tokens"] for r in self.live()["rows"]],[60,120])
 
+    def test_new_pairing_discovers_an_existing_file_without_waiting_for_next_scan(self):
+        from preview.remote_live import RemoteLive
+        path = self.home/"sessions/1970/01/01"/self.log.name.replace("other-pc","new")
+        path.parent.mkdir(parents=True)
+        path.write_bytes(batch(95,80,80,"new"))
+        live = RemoteLive(self.home)
+        self.assertEqual(len(live.read({},100,1)),1)
+        with closing(sqlite3.connect(self.catalog)) as db,db:
+            db.execute("INSERT INTO local_thread_catalog VALUES('host-private','new','New',95,'test',0)")
+        samples = {s.thread:s.minute_tokens(101) for s,_,_,_ in live.read({},101,1)}
+        self.assertEqual(samples,{"other-pc":0,"new":80})
+
+    def test_unchanged_paired_files_keep_only_measurements_across_discovery(self):
+        from preview.remote_live import RemoteLive, local_tail
+        path = self.home/"sessions/1970/01/01"/self.log.name
+        path.parent.mkdir(parents=True)
+        path.write_bytes(batch(90,80,80)+event(95,"task_complete",turn_id="t1",text="private-tail"))
+        live = RemoteLive(self.home)
+        with patch("preview.remote_live.local_tail",wraps=local_tail) as read:
+            for now in (100,110,120):
+                session = live.read({},now,1)[0][0]
+                self.assertEqual((session.minute_tokens(now),session.finished),(80,True))
+            self.assertEqual(read.call_count,1)
+        self.assertNotIn("private-tail",repr(vars(live)))
+        path.unlink()
+        self.assertEqual(live.read({},121,1)[0][0].minute_tokens(121),0)
+
+    def test_first_paired_history_read_waits_for_all_parts_and_retries_a_missing_part(self):
+        from threading import Barrier
+        from preview.remote_history import RemoteHistory, local_tail
+        self.h.remote_usage = RemoteHistory(self.home)
+        folder = self.home/"sessions/1970/01/01"
+        folder.mkdir(parents=True)
+        (folder/self.log.name).write_bytes(batch(80,60,60))
+        second = folder/self.log.name.replace(".jsonl","_later.jsonl")
+        second.write_bytes(batch(90,70,130))
+        both = Barrier(2,timeout=5)
+        def rotated(path,*args,**kwargs):
+            both.wait()
+            if path==second:
+                raise OSError("unavailable")
+            return local_tail(path,*args,**kwargs)
+        with patch("preview.remote_history.local_tail",rotated):
+            self.h.sync(101)
+        self.assertFalse(both.broken)
+        self.assertEqual((self.h.query({},101)["total"]["tokens"],self.h.skipped),(60,[101]))
+        self.h.sync(102)
+        self.h.sync(103)
+        rows = self.h.query({"key":digest("other-pc")[:16]},103)["items"]
+        self.assertEqual([(r["tokens"],r["batch"]) for r in rows],[(70,7),(60,None)])
+
+    def test_history_resolves_one_directory_per_refresh_and_checks_each_file(self):
+        from preview.remote_history import RemoteHistory
+        self.h.remote_usage = RemoteHistory(self.home)
+        folder = self.home/"sessions/1970/01/01"
+        folder.mkdir(parents=True)
+        for i in range(4):
+            (folder/self.log.name.replace(".jsonl",f"_{i}.jsonl")).write_bytes(batch(70+i,20,20))
+        self.h.sync(100)
+        resolve = Path.resolve
+        visited = []
+        def track(path,*args,**kwargs):
+            if path==folder or path.parent==folder:
+                visited.append(path)
+            return resolve(path,*args,**kwargs)
+        with patch.object(Path,"resolve",track):
+            self.h.sync(101)
+            self.h.sync(102)
+        self.assertEqual(visited,[folder,folder])
+        self.assertEqual(self.h.query({},102)["total"]["tokens"],140)
+
+    def test_changed_file_between_inspection_and_open_is_retried_next_refresh(self):
+        from preview.remote_live import RemoteLive
+        path = self.home/"sessions/1970/01/01"/self.log.name
+        path.parent.mkdir(parents=True)
+        path.write_bytes(batch(90,80,80))
+        other = path.with_name("next")
+        other.write_bytes(batch(91,70,70))
+        original = Path.open
+        def swap(file,*args,**kwargs):
+            if file==path and other.exists():
+                other.replace(path)
+            return original(file,*args,**kwargs)
+        live = RemoteLive(self.home)
+        with patch.object(Path,"open",swap):
+            first = live.read({},100,1)[0][0]
+        second = live.read({},101,1)[0][0]
+        self.assertEqual((first.minute_tokens(100),second.minute_tokens(101)),(0,70))
+
+    def test_parallel_paired_updates_preserve_order_and_retry_only_failed_reads(self):
+        from threading import Barrier
+        from preview.remote_live import RemoteLive, local_tail
+        folder = self.home/"sessions/1970/01/01"
+        folder.mkdir(parents=True)
+        for thread,count in (("other-pc",60),("second",70)):
+            (folder/self.log.name.replace("other-pc",thread)).write_bytes(batch(90,count,count,thread))
+        with closing(sqlite3.connect(self.catalog)) as db,db:
+            db.execute("INSERT INTO local_thread_catalog VALUES('host-private','second','Second',80,'test',0)")
+        live = RemoteLive(self.home)
+        both = Barrier(2,timeout=5)
+        def rotating(path,*args):
+            both.wait()
+            if "other-pc" in path.name:
+                raise OSError("temporarily unavailable")
+            return local_tail(path,*args)
+        def current(now):
+            return [(s.thread,s.minute_tokens(now)) for s,_,_,_ in live.read({},now,1)]
+        with patch("preview.remote_live.local_tail",rotating):
+            self.assertEqual(current(100),[("other-pc",0),("second",70)])
+        with patch("preview.remote_live.local_tail",wraps=local_tail) as read:
+            for now in (101,102,110):
+                self.assertEqual(current(now),[("other-pc",60),("second",70)])
+            self.assertEqual(read.call_count,1)
+
     def test_alias_never_allows_a_log_outside_sessions(self):
         from preview.remote_live import RemoteLive
         home = self.home/"cache"/".."
@@ -135,7 +391,10 @@ class RemoteLiveTests(unittest.TestCase):
         history.capture = home/"capture"
         history.sync(100)
         self.assertTrue(history.skipped)
-        self.assertFalse(RemoteLive(home).read_tail(home/"sessions",outside,100))
+        with patch("preview.remote_live.matching_logs",return_value={"other-pc":[outside]}), \
+             patch("preview.remote_live.local_tail",side_effect=AssertionError("outside read")):
+            session = RemoteLive(home).read({},100,1)[0][0]
+            self.assertFalse(session.samples)
 
     def test_local_and_remote_use_the_same_snapshot_time_across_refreshes(self):
         logs = self.home / "sessions/1970/01/01"
@@ -498,6 +757,54 @@ class RemoteLiveTests(unittest.TestCase):
         path.write_bytes(batch(65,120,450))
         self.h.sync(now+3)
         self.assertEqual(self.h.query({"view":"months"},now+3)["current"]["tokens"],180)
+
+    def test_paired_replacement_with_the_same_size_and_mtime_adds_only_new_batches(self):
+        from preview.remote_history import RemoteHistory
+        self.h.remote_usage = RemoteHistory(self.home)
+        path = self.home/"sessions/1970/01/01"/self.log.name
+        path.parent.mkdir(parents=True)
+        path.write_bytes(batch(80,120,120))
+        self.h.sync(100)
+        before = path.stat()
+        other = path.with_name("next.jsonl")
+        other.write_bytes(batch(81,240,240))
+        os.utime(other,ns=(before.st_atime_ns,before.st_mtime_ns))
+        other.replace(path)
+        self.h.sync(101)
+        self.h.sync(102)
+        rows = self.h.query({"key":digest("other-pc")[:16]},102)["items"]
+        self.assertEqual([(r["at"],r["tokens"]) for r in rows],[(81,240),(80,120)])
+
+    def test_paired_history_admits_future_batches_without_another_file_write(self):
+        from preview.remote_history import RemoteHistory, recent_session
+        self.h.remote_usage = RemoteHistory(self.home)
+        path = self.home/"sessions/1970/01/01"/self.log.name
+        path.parent.mkdir(parents=True)
+        path.write_bytes(batch(80,120,120)+batch(200,40,160)+batch(224,60,220))
+        with patch("preview.remote_history.recent_session",wraps=recent_session) as replay:
+            totals = []
+            for now in (100,150,199,200,202,223,224,230):
+                self.h.sync(now)
+                totals.append(self.h.query({"key":digest("other-pc")[:16]},now)["total"]["tokens"])
+            self.assertEqual(totals,[120,120,120,160,160,160,220,220])
+            self.assertEqual(replay.call_count,3)
+
+    def test_future_ledger_event_survives_early_read_and_clock_rollback(self):
+        from preview.remote_history import RemoteHistory
+        from preview.remote_live import RemoteLive
+        with closing(sqlite3.connect(self.catalog)) as db,db:
+            db.execute("CREATE TABLE thread_timeline_ledger(host_id,thread_id,payload_json)")
+            db.execute("INSERT INTO thread_timeline_ledger VALUES('host-private','other-pc',?)",
+                       (batch(200,300,300).decode(),))
+        self.h.remote_usage = RemoteHistory(self.home)
+        live = RemoteLive(self.home)
+        readings = []
+        for now in (100,199,200,193,201,260):
+            self.h.sync(now)
+            session = live.read({},now,1)[0][0]
+            total = self.h.query({"key":digest("other-pc")[:16]},now)["total"]["tokens"]
+            readings.append((session.minute_tokens(now),total))
+        self.assertEqual(readings,[(0,0),(0,0),(300,300),(0,0),(300,300),(0,300)])
 
     def test_clock_skew_and_late_matching_notice_do_not_drop_or_double_bill_a_batch(self):
         from preview.remote_history import RemoteHistory

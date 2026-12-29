@@ -490,6 +490,31 @@ class SshSyncTests(AutoSyncFixture, unittest.TestCase):
         self.assertEqual(sync.state_for(FIRST),"local")
         self.assertEqual(sync.summary()["online"],0)
 
+    def test_cache_listing_checks_date_and_device_in_one_directory_pass(self):
+        sync = autosync.AutoSync(self.home,self.home.parent/"sync")
+        sync.refresh()
+        directory = sync.sync_root/"Tokki-SSH"
+        now = datetime(2026,12,2,0,0,5,tzinfo=timezone.utc)
+        def create(age,thread=FIRST,hour=0):
+            day = (now-timedelta(days=age)).date()
+            path = directory/f"rollout-{day}T{hour:02}-00-00-{thread}_tokki.jsonl"
+            path.touch()
+            return path
+        current,prior,oldest = create(0),create(1),create(14)
+        create(15)
+        create(-1)
+        create(1,OTHER)
+        create(2,hour=1)
+        entries = {t:(entry.device,"name",0) for t,entry in self.entries.items()}
+        with patch("os.scandir",wraps=os.scandir) as scan:
+            files = sync.files(entries,now.timestamp(),since=(now-timedelta(days=14)).timestamp())
+        self.assertEqual(files,{FIRST:[oldest,prior,current]})
+        self.assertEqual(scan.call_count,1)
+        self.assertEqual(sync.files(entries,now.timestamp()),{FIRST:[prior,current]})
+        self.assertFalse(sync.files(entries,now.timestamp(),since=now.timestamp()+86400))
+        sync.enabled.clear()
+        self.assertFalse(sync.files(entries,now.timestamp()))
+
     def test_desktop_connects_then_stops_and_keeps_history_local(self):
         self.make_source()
         page = self.home.parent/"index.html"

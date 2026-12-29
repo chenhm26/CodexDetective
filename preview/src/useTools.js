@@ -1,6 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
 import { isRemote } from './sessions.mjs'
 
+function releaseRecords(bridge,sequence,key,snapshot) {
+  if(!snapshot) return
+  try {bridge.postMessage({id:++sequence.current,action:'records.close',key,snapshot})}
+  catch(error) {console.error('无法释放原始明细',error)}
+}
+
 // The WebView sends only a fixed action, an opaque session key and explicit choices.
 // The host selects paths itself. The read-only HTTP preview has no desktop bridge.
 export function useTools(bridge,table,target) {
@@ -11,6 +17,7 @@ export function useTools(bridge,table,target) {
   const [compact,setCompact] = useState(false)
   const [maximized,setMaximized] = useState(false)
   const [update,setUpdate] = useState({})
+  const [updateOpen,setUpdateOpen] = useState(false)
   const [phase,setPhase] = useState('idle')
   const [records,setRecords] = useState(null)
   const [billingError,setBillingError] = useState('')
@@ -30,6 +37,7 @@ export function useTools(bridge,table,target) {
       if(typeof data?.windowCompact==='boolean'){setCompact(data.windowCompact);return}
       if(data?.windowError){setFeedback({error:data.windowError});return}
       if(data?.showAlerts) {setCompact(false);return}
+      if(data?.showUpdate) {setCompact(false);setUpdateOpen(true);return}
       if(data?.update) {setUpdate(data.update);return}
       if(Number.isInteger(data?.updateProgress)){
         setUpdate(old=>({...old,progress:data.updateProgress}))
@@ -44,9 +52,14 @@ export function useTools(bridge,table,target) {
         return
       }
       if(!pending.current || data?.id!==pending.current.id) return
-      const {action,fields}=pending.current
+      const {action,fields,closed}=pending.current
       pending.current=null
       setBusy('')
+      if(closed){
+        // A read or export can finish after the panel has closed.
+        releaseRecords(bridge,sequence,fields.key,data.result?.snapshot??closed.snapshot)
+        return
+      }
       if(action.startsWith('update.') && action!=='update.check'){
         setUpdate(old=>({...old,progress:null,error:data.error,saved:data.result?action:null}))
         return
@@ -94,6 +107,10 @@ export function useTools(bridge,table,target) {
     }
   }
   function open(next) {
+    if(view==='records'){
+      if(pending.current) pending.current.closed={snapshot:records?.snapshot}
+      else releaseRecords(bridge,sequence,session.key,records?.snapshot)
+    }
     if(!view && next){
       const key=target?.key??table.selected?.key
       setSession(localRows.find(s=>s.key===key)??null)
@@ -101,11 +118,14 @@ export function useTools(bridge,table,target) {
     setRecords(null)
     setFeedback(null)
     setView(next)
-    if(next==='records') send('records',{key:session.key})
+    if(next==='records') send('records',{key:session.key,page:1,differences:false,snapshot:null})
   }
   const probe=lastProbe && lastProbe.key===session?.key && lastProbe.model===session?.model ? lastProbe : null
   const active=!!table.capturing && !table.failed
+  const updateVersion=update.state==='available'&&!update.saved?update.version:null
   return {view,open,session,setSession,rows:localRows,pinned,compact,maximized,update,phase,active,
+    updateVersion,updateOpen,setUpdateOpen,
     probe,clearProbe:()=>setLastProbe(null),records,feedback,busy:view==='capture'?captureBusy:busy,send,
-    billingError,desktop:!!bridge,mac:bridge?.platform==='macos',disconnected:!!table.failed,loading:table.time==null&&!table.failed}
+    billingError,desktop:!!bridge,mac:bridge?.platform==='macos',linux:bridge?.platform==='linux',
+    disconnected:!!table.failed,loading:table.time==null&&!table.failed}
 }
