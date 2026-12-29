@@ -32,7 +32,9 @@ class RemoteLiveTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.home = Path(tmp.name)
+        # Windows runners can give TEMP an 8.3 name. Compare the same paths as
+        # the file reader when simulating rotation and unavailable log parts.
+        self.home = Path(tmp.name).resolve()
         self.enterContext(patch.dict(os.environ,{"OneDrive":"","OneDriveCommercial":"","OneDriveConsumer":""}))
         self.catalog = self.home / "sqlite/codex.db"
         self.catalog.parent.mkdir()
