@@ -18,6 +18,13 @@ PREFIX = re.compile(rb'^\{"timestamp":"[^"]+",(?:"ordinal":\d+,)?"type":"(token_
 MAX_READ = 8*1024*1024
 
 
+def inside_folder(path, base):
+    # Windows may supply the profile in 8.3 form. Expand the parent only,
+    # so a link replacing the expected sessions or cache folder still fails.
+    parents = path.resolve().parents
+    return base in parents or (base.parent.resolve()/base.name) in parents
+
+
 def rollout_path(path, base):
     """Codex may compress a closed log without changing the index entry."""
     if path.suffix==".jsonl" and not path.exists():
@@ -25,7 +32,7 @@ def rollout_path(path, base):
         if archive.exists():
             path = archive
     if (not path.name.endswith((".jsonl",".jsonl.zst")) or path.is_symlink()
-            or base not in path.resolve().parents):
+            or not inside_folder(path,base)):
         raise ValueError("outside local sessions")
     info = path.lstat()
     if (not stat.S_ISREG(info.st_mode) or info.st_nlink!=1 or (path.suffix==".zst" and not info.st_size)

@@ -5,7 +5,7 @@ from contextlib import closing
 
 from preview.history import digest, identity
 from preview.remote_live import catalog, local_file, local_tail, matching_logs, recent_session, timeline
-from preview.usage_stream import tag
+from preview.usage_stream import inside_folder, tag
 from pricing import valid_counts
 
 
@@ -102,7 +102,7 @@ class RemoteHistory:
                 stamps = []
                 for root,path in sources:
                     stat = path.lstat()
-                    if stat.st_nlink!=1 or not local_file(path) or not path.resolve().is_relative_to(root):
+                    if stat.st_nlink!=1 or not local_file(path) or not inside_folder(path,root):
                         raise OSError("invalid usage path")
                     stamps.append((path,stat.st_size,stat.st_mtime_ns))
                 stamp = host,stamps,hash(tuple(events)),since

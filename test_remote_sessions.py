@@ -107,6 +107,36 @@ class RemoteLiveTests(unittest.TestCase):
         self.assertEqual(len(self.live()["rows"]),1)
         self.assertFalse(self.catalog.exists())
 
+    def test_aliased_home_keeps_local_and_paired_usage(self):
+        from preview.remote_history import RemoteHistory
+        # Like a Windows short profile name, this spelling changes on resolve().
+        home = self.home/"cache"/".."
+        with closing(sqlite3.connect(self.home/"state_5.sqlite")) as db, db:
+            db.execute("UPDATE threads SET rollout_path=?", (str(home/"sessions/local.jsonl"),))
+        logs = home/"sessions/1970/01/01"
+        logs.mkdir(parents=True)
+        (logs/self.log.name).write_bytes(batch(80,120,120))
+        self.home = home
+        self.h = History(home, self.file.parent/"alias.db")
+        self.h.capture = home/"capture"
+        self.h.remote_usage = RemoteHistory(home)
+        self.h.sync(100)
+        self.assertEqual(self.h.query({},100)["total"]["tokens"],180)
+        self.assertEqual([r["minute_tokens"] for r in self.live()["rows"]],[60,120])
+
+    def test_alias_never_allows_a_log_outside_sessions(self):
+        from preview.remote_live import RemoteLive
+        home = self.home/"cache"/".."
+        outside = home/"sessions"/".."/self.log.relative_to(self.home)
+        with closing(sqlite3.connect(self.home/"state_5.sqlite")) as db, db:
+            db.execute("UPDATE threads SET rollout_path=?", (str(outside),))
+        self.local.unlink()
+        history = History(home, self.file.parent/"outside.db")
+        history.capture = home/"capture"
+        history.sync(100)
+        self.assertTrue(history.skipped)
+        self.assertFalse(RemoteLive(home).read_tail(home/"sessions",outside,100))
+
     def test_local_and_remote_use_the_same_snapshot_time_across_refreshes(self):
         logs = self.home / "sessions/1970/01/01"
         logs.mkdir(parents=True)

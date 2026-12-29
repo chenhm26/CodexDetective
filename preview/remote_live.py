@@ -11,7 +11,7 @@ from pathlib import Path
 
 from codex_speed import Session, tail_start
 from preview.history import ROLLOUT_NAME, digest, name_for
-from preview.usage_stream import THREAD, accounting
+from preview.usage_stream import THREAD, accounting, inside_folder
 
 
 def catalog(db, local, now):
@@ -104,7 +104,7 @@ class DesktopActivity:
                 return {}
             for day in days:
                 folder = self.root/day
-                if not folder.is_dir() or not folder.resolve().is_relative_to(self.root):
+                if not folder.is_dir() or not inside_folder(folder,self.root):
                     continue
                 for path in folder.glob("codex-desktop-*.log"):
                     try:
@@ -304,7 +304,7 @@ class RemoteLive:
 
     def read_tail(self,root,path,now):
         try:
-            if not local_file(path) or not path.resolve().is_relative_to(root):
+            if not local_file(path) or not inside_folder(path,root):
                 return ()
             stat = path.stat()
             if stat.st_nlink!=1 or not path.is_file():
