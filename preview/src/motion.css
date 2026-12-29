@@ -1,0 +1,22 @@
+/* The current reading and the sprite always share one frame. Only changed digits enter. */
+.dial b i { font-style:normal; display:inline-block; }
+.verdict-row.mismatch b { color:var(--warning); }
+@keyframes reading-in {
+  from { opacity:.66; transform:translateY(.085em); color:var(--accent); }
+  to { opacity:1; transform:translateY(0); }
+}
+@keyframes trace-in { from { clip-path:inset(0 100% 0 0); } to { clip-path:inset(0); } }
+@keyframes check-in { from { transform:scale(.72); opacity:.2; } to { transform:scale(1); opacity:1; } }
+@keyframes panel-in { from { opacity:.45; transform:translateY(5px); } to { opacity:1; transform:none; } }
+@media (prefers-reduced-motion:no-preference) {
+  main:not([data-still]) {
+    button, .sessions tbody tr { transition:background-color .16s,color .16s,border-color .16s; }
+    .dial b i { animation:reading-in .22s ease-out; }
+    .trend canvas { animation:trace-in .42s cubic-bezier(.2,.75,.23,1); }
+    .verdict-row>svg, .alert-link svg { animation:check-in .3s cubic-bezier(.21,.81,.3,1.3); }
+    .history, .toolbox, .diagnosis, .instrument { animation:panel-in .2s ease-out; }
+    .ranges button, .tool-actions button { transition:background-color .18s ease,color .16s ease; }
+    .tool-actions button:active { transform:translateY(1px); }
+    .share progress::-webkit-progress-value { transition:width .32s ease-out; }
+  }
+}

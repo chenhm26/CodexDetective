@@ -1,0 +1,111 @@
+import { useEffect, useRef, useState } from 'react'
+import { isRemote } from './sessions.mjs'
+
+// The WebView sends only a fixed action, an opaque session key and explicit choices.
+// The host selects paths itself. The read-only HTTP preview has no desktop bridge.
+export function useTools(bridge,table,target) {
+  const localRows=table.rows.filter(row=>!isRemote(row))
+  const [view,setView] = useState(null)
+  const [session,setSession] = useState(null)
+  const [pinned,setPinned] = useState(false)
+  const [compact,setCompact] = useState(false)
+  const [maximized,setMaximized] = useState(false)
+  const [update,setUpdate] = useState({})
+  const [phase,setPhase] = useState('idle')
+  const [records,setRecords] = useState(null)
+  const [billingError,setBillingError] = useState('')
+  const [feedback,setFeedback] = useState(null)
+  const [lastProbe,setLastProbe] = useState(null)
+  const [busy,setBusy] = useState('')
+  const [captureBusy,setCaptureBusy] = useState('')
+  const pending=useRef(null)
+  // Waiting for Codex must remain cancellable even during a long independent test.
+  const capturePending=useRef(null)
+  const sequence=useRef(Date.now())
+
+  useEffect(()=>{
+    if(!bridge?.addEventListener) return
+    function receive({data}) {
+      if(typeof data?.windowMaximized==='boolean'){setMaximized(data.windowMaximized);return}
+      if(typeof data?.windowCompact==='boolean'){setCompact(data.windowCompact);return}
+      if(data?.windowError){setFeedback({error:data.windowError});return}
+      if(data?.showAlerts) {setCompact(false);return}
+      if(data?.update) {setUpdate(data.update);return}
+      if(Number.isInteger(data?.updateProgress)){
+        setUpdate(old=>({...old,progress:data.updateProgress}))
+        return
+      }
+      if(data?.phase) {setPhase(data.phase);return}
+      if(capturePending.current && data?.id===capturePending.current.id){
+        capturePending.current=null
+        setCaptureBusy('')
+        if(data.error) setFeedback({error:data.error})
+        else setPhase(data.result)
+        return
+      }
+      if(!pending.current || data?.id!==pending.current.id) return
+      const {action,fields}=pending.current
+      pending.current=null
+      setBusy('')
+      if(action.startsWith('update.') && action!=='update.check'){
+        setUpdate(old=>({...old,progress:null,error:data.error,saved:data.result?action:null}))
+        return
+      }
+      if(action==='billing.day'){
+        setBillingError(data.error||'')
+        return
+      }
+      if(action==='probe'){
+        setLastProbe({key:fields.key,model:fields.model,text:data.result,error:data.error})
+        return
+      }
+      if(data.error) {setFeedback({error:data.error});return}
+      const value=data.result
+      if(value==null) return
+      switch(action){
+        case 'pin': setPinned(value);break
+        case 'compact': setCompact(value);break
+        case 'records': setRecords(value);break
+        case 'export': setFeedback({text:'已导出 '+value+' 条记录'});break
+        case 'import': setFeedback({imported:value});break
+      }
+    }
+    bridge.addEventListener('message',receive)
+    return ()=>bridge.removeEventListener('message',receive)
+  },[bridge])
+
+  function send(action,fields={}) {
+    const capture=action.startsWith('capture.')
+    const request=capture?capturePending:pending
+    const mark=capture?setCaptureBusy:setBusy
+    if(!bridge || request.current) return
+    const id=++sequence.current
+    request.current={id,action,fields}
+    setFeedback(null)
+    if(action.startsWith('update.')) setUpdate(old=>({...old,progress:null,error:null,saved:null}))
+    if(action==='billing.day') setBillingError('')
+    mark(action)
+    try {bridge.postMessage({id,action,...fields})}
+    catch {
+      request.current=null
+      mark('')
+      if(action==='billing.day') setBillingError('无法连接桌面工具')
+      else setFeedback({error:'暂时无法连接桌面工具，请重新打开侦探姬。'})
+    }
+  }
+  function open(next) {
+    if(!view && next){
+      const key=target?.key??table.selected?.key
+      setSession(localRows.find(s=>s.key===key)??null)
+    }
+    setRecords(null)
+    setFeedback(null)
+    setView(next)
+    if(next==='records') send('records',{key:session.key})
+  }
+  const probe=lastProbe && lastProbe.key===session?.key && lastProbe.model===session?.model ? lastProbe : null
+  const active=!!table.capturing && !table.failed
+  return {view,open,session,setSession,rows:localRows,pinned,compact,maximized,update,phase,active,
+    probe,clearProbe:()=>setLastProbe(null),records,feedback,busy:view==='capture'?captureBusy:busy,send,
+    billingError,desktop:!!bridge,mac:bridge?.platform==='macos',disconnected:!!table.failed,loading:table.time==null&&!table.failed}
+}

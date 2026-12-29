@@ -1,0 +1,21 @@
+__pycache__/
+*.py[cod]
+capture/CodexSpeedCapture.exe
+.tokki-build/
+release/
+/sync/
+# 本机验收资料和同步记录可能包含私人数据。
+/output/
+/exports/
+/.venv/
+/.env
+/.env.*
+*.sqlite*
+*.jsonl
+*.pem
+*.key
+*.pfx
+*.log
+auth.json
+monitor-settings.json
+update-channel.txt

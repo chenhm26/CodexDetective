@@ -1,0 +1,9 @@
+# Build-only virtual environment. The installed app embeds its own runtime.
+pyinstaller==6.22.3
+pyinstaller-hooks-contrib==2026.11
+pythonnet==3.2.1
+clr_loader==0.3.1
+cffi==2.1.1
+# This hooks-contrib release collects the prebuilt parser tables from pycparser 2.
+pycparser==2.23
+backports.zstd==1.9.0; python_version < "3.14"

@@ -1,0 +1,59 @@
+import unittest
+
+from preview.quota import current_report, weekly_cycles
+
+
+DAY = 86400
+WEEK = DAY * 7
+
+
+def reading(at, start, used, scope="account", short=None):
+    windows = [dict(minutes=10080, reset=start+WEEK, used=used)]
+    if short:
+        windows.append(dict(minutes=300, reset=short, used=9))
+    return dict(at=at, scope=scope, plan="pro", windows=windows)
+
+
+class CycleTests(unittest.TestCase):
+    def test_daily_early_resets_and_week_expiry_use_real_boundaries(self):
+        starts = [DAY, 2*DAY, 3*DAY, 10*DAY]
+        history = {s+120:reading(s+120, s, 1) for s in starts}
+        cycles = weekly_cycles(history)
+        self.assertEqual([(c["start"], c["end"]) for c in cycles],
+                         list(zip(starts, starts[1:]+[17*DAY])))
+        self.assertEqual([c["early"] for c in cycles], [True,True,False,False])
+
+    def test_late_previous_week_and_countdown_jitter_do_not_create_cycles(self):
+        samples = [(1,0,90), (301,300,0), (305,305,1), (310,0,100), (315,301,7)]
+        history = {t:reading(t,s,u,short=7200+t*100) for t,s,u in samples}
+        self.assertEqual(len(weekly_cycles(history)),2)
+        week, short = current_report(history)["windows"]
+        self.assertEqual((week["delta"], week["start"],week["end"]), (6,305,315))
+        self.assertEqual(short["delta"],0)
+        del history[315]
+        self.assertEqual(current_report(history)["windows"][0]["used"],1)
+
+    def test_account_change_never_joins_or_backdates_prior_account_totals(self):
+        cycles = weekly_cycles({20:reading(20,0,70), 30:reading(30,0,12,"second")})
+        self.assertEqual([(c["start"],c["end"]) for c in cycles],[(0,30),(30,WEEK)])
+        self.assertNotIn("second",str(cycles))
+
+    def test_stable_reset_despite_quota_correction_does_not_split_week(self):
+        values = [8,10,5,9,15]
+        history = {i:reading(i,0,u) for i,u in enumerate(values,1)}
+        self.assertEqual(len(weekly_cycles(history)),1)
+        self.assertEqual(current_report(history)["windows"][0]["start"],4)
+
+    def test_single_stale_reply_that_quickly_recovers_keeps_earlier_sample(self):
+        history = {t:reading(t,0,n) for t,n in [(1,0),(100,1),(700,6),(1900,2),(1912,6),(2400,7)]}
+        w, = current_report(history)["windows"]
+        self.assertEqual((w["start"],w["end"],w["delta"]),(100,2400,6))
+
+    def test_sustained_decrease_restarts_sampling_even_when_old_level_returns(self):
+        history = {t:reading(t,0,n) for t,n in [(1,0),(100,1),(700,6),(1900,2),(2200,6),(2400,7)]}
+        w, = current_report(history)["windows"]
+        self.assertEqual((w["start"],w["delta"]),(2200,1))
+
+    def test_does_not_invent_unobserved_weeks(self):
+        history = {20:reading(20,0,30), 3*WEEK+120:reading(3*WEEK+120,3*WEEK,12)}
+        self.assertEqual([c["end"] for c in weekly_cycles(history)],[WEEK,4*WEEK])
