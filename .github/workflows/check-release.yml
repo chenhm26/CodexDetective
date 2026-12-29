@@ -1,0 +1,100 @@
+name: Verify Windows release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag (vX.Y.Z)
+        required: true
+        type: string
+      checksums_sha256:
+        description: SHA-256 of the local SHA256SUMS.txt
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  windows:
+    if: github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
+    runs-on: windows-latest
+    timeout-minutes: 10
+    # GitHub requires push access to see drafts. Only the download step receives
+    # the token. No checkout, third-party actions or publishing commands.
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ inputs.tag }}
+      CHECKSUMS_SHA256: ${{ inputs.checksums_sha256 }}
+    steps:
+      - name: Fetch the three release files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ($env:TAG -cnotmatch '\Av[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}\z' -or
+              $env:CHECKSUMS_SHA256 -notmatch '\A[0-9a-f]{64}\z') { throw 'Invalid tag or digest' }
+          gh release download $env:TAG --repo $env:GITHUB_REPOSITORY --pattern SHA256SUMS.txt --pattern CodexDetective-Setup-x64.exe --pattern CodexDetective-Windows-x64.zip
+
+      - name: Verify pinned checksums, install, repair and uninstall
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installer = 'CodexDetective-Setup-x64.exe'
+          $zip = 'CodexDetective-Windows-x64.zip'
+          if ((Get-FileHash -LiteralPath SHA256SUMS.txt).Hash -ne $env:CHECKSUMS_SHA256) {
+            throw 'Checksum file differs from the local build'
+          }
+          $lines = Get-Content -LiteralPath SHA256SUMS.txt
+          foreach ($name in $installer, $zip) {
+            $digest = (Get-FileHash -LiteralPath $name).Hash
+            if ("$digest  $name" -notin $lines) { throw "Checksum mismatch for $name" }
+          }
+          $dir = Join-Path $env:RUNNER_TEMP 'detective-install'
+          $unpacked = Join-Path $env:RUNNER_TEMP 'detective-zip'
+          Expand-Archive -LiteralPath $zip -DestinationPath $unpacked
+          $portable = Join-Path $unpacked 'CodexDetective'
+          $files = @(Get-ChildItem -LiteralPath $portable -File -Recurse)
+          $version = $env:TAG.Substring(1)
+          if ((Get-Item -LiteralPath $installer).VersionInfo.FileVersionRaw.ToString() -ne "$version.0") {
+            throw 'Installer version differs from the tag'
+          }
+          function Invoke-CheckedProcess([string]$file, [string[]]$arguments) {
+            $process = Start-Process -FilePath $file -ArgumentList $arguments -WindowStyle Hidden -Wait -PassThru
+            if ($process.ExitCode -ne 0) { throw "$file failed with exit code $($process.ExitCode)" }
+          }
+          function Test-DesktopInstall {
+            foreach ($file in $files) {
+              $relative = [IO.Path]::GetRelativePath($portable, $file.FullName)
+              $installed = Join-Path $dir $relative
+              if ((Get-FileHash -LiteralPath $file.FullName).Hash -ne (Get-FileHash -LiteralPath $installed).Hash) {
+                throw "Installed file differs from ZIP: $relative"
+              }
+            }
+            $exe = Join-Path $dir 'CodexDetective.exe'
+            if ((Get-Item -LiteralPath $exe).VersionInfo.FileVersionRaw.ToString() -ne "$version.0") { throw 'Wrong app version' }
+            Invoke-CheckedProcess $exe '--check-package'
+            Write-Host "Verified $($files.Count) files and package self-check for $version"
+          }
+          $setup = (Resolve-Path -LiteralPath $installer).Path
+          $silent = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NOICONS')
+          Invoke-CheckedProcess $setup ($silent + ('/DIR="' + $dir + '"'))
+          Test-DesktopInstall
+
+          $sync = Join-Path $dir 'sync'
+          $profile = Join-Path $env:LOCALAPPDATA 'CodexSpeed\test-profile'
+          $markers = @(Join-Path $sync 'sample.txt'; Join-Path $profile 'monitor-settings.json')
+          New-Item -Path $sync, $profile -ItemType Directory | Out-Null
+          foreach ($marker in $markers) { Set-Content -LiteralPath $marker -Value '{"sample":true}' }
+          Set-Content -LiteralPath (Join-Path $dir '_internal\update-channel.txt') -Value 'old'
+          Invoke-CheckedProcess $setup $silent
+          Test-DesktopInstall
+          foreach ($marker in $markers) {
+            if ((Get-Content -LiteralPath $marker) -ne '{"sample":true}') { throw 'Data changed during reinstall' }
+          }
+          Invoke-CheckedProcess (Join-Path $dir 'unins000.exe') $silent
+          foreach ($entry in 'CodexDetective.exe', '_internal', 'unins000.exe') {
+            if (Test-Path -LiteralPath (Join-Path $dir $entry)) { throw "Uninstall left $entry" }
+          }
+          foreach ($marker in $markers) {
+            if ((Get-Content -LiteralPath $marker) -ne '{"sample":true}') { throw 'Data changed during uninstall' }
+          }
+          Write-Host 'PASS: install, in-place reinstall, uninstall and preservation of user files'
