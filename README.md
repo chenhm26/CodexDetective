@@ -6,7 +6,9 @@
 
 Codex Detective is an unofficial desktop monitor for Codex sessions. It shows live output speed, task status and usage across paired devices. It is independent of OpenAI.
 
-![小叽旁显示最近 60 秒平均输出速度，下方显示周额度余量。深浅两种外观均为示例数据。](docs/product/ios-mini.png)
+**30 秒演示**　查看单个任务的速度曲线，再用悬浮小窗切换任务。画面使用模拟会话。
+
+![从「全部会话」切到「跟随选中」，沿曲线查看每批的输出速度，在悬浮小窗中换任务后返回主窗口。](docs/product/session-demo.gif)
 
 ## 选择下载文件
 
@@ -21,7 +23,7 @@ Windows 需要 Windows 10 1809 或更高版本、.NET Framework 4.8 和 WebView2
 ## 第一次使用
 
 1. 在 Codex 中运行一个任务，再打开侦探姬。主窗口显示最近 60 秒的平均输出速度。找不到刚结束的任务时，切换到「近 24 小时」。
-2. 选中任务，点「跟随选中」，再点右上角的小窗按钮。切回「全部会话」可查看合计速度。Windows 上可右键点托盘图标彻底退出。
+2. 选中任务，点「跟随选中」，再点右上角的[悬浮小窗](docs/product/ios-mini.png)按钮。切回「全部会话」可查看合计速度。Windows 上可右键点托盘图标彻底退出。
 3. 打开「统计分析」按项目或模型查看用量。「订阅额度」展示本机读到的额度回报。按 API 价格换算的金额只供比较，实际费用以账单为准。
 
 ![主窗口使用模拟数据对照深色和浅色外观，显示速度、模型名和会话列表。](docs/product/ios-monitor.png)
