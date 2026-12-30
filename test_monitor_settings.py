@@ -2,7 +2,7 @@ import json
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from desktop_actions import parse_request
 from desktop_window import show_system_notice
@@ -150,6 +150,101 @@ class SettingsTests(unittest.TestCase):
             prefs.save(prefs.with_mini_setting("miniTransparency", 30))
             self.assertFalse(prefs.value["shareActivity"])
             self.assertIsNone(prefs.activity_id())
+
+    def test_pinned_only_round_trips_without_requiring_an_existing_favorite(self):
+        with TemporaryDirectory() as path:
+            profile = Path(path)
+            store = Preferences(profile)
+            for enabled in (True, False):
+                saved = dict(self.value, pinnedOnly=enabled, pins=[])
+                store.save(saved)
+                self.assertEqual(Preferences(profile).value, saved)
+            for invalid in ("false", None, 1):
+                with self.assertRaises(ValueError):
+                    store.save(dict(self.value, pinnedOnly=invalid))
+
+    def test_common_file_remains_readable_when_new_alerts_change(self):
+        with TemporaryDirectory() as path:
+            profile = Path(path)
+            store = Preferences(profile)
+            base = dict(self.value, autoCheck=False, muteUntil=2**34, shareActivity=False)
+            for pinned in (False, True):
+                value = dict(base, pinnedOnly=pinned, disabled=["slow", "disk", "config", "compact"])
+                store.save(value)
+                self.assertEqual(json.loads(store.path.read_text()), base)
+                self.assertEqual(Preferences(profile).value, value)
+                # An older tray only knows the original fields.
+                old = dict(base, miniPinned=False, disabled=["low"])
+                store.path.write_text(json.dumps(old))
+                self.assertEqual(Preferences(profile).value, dict(
+                    old, pinnedOnly=pinned, disabled=["low", "disk", "config", "compact"]))
+            store.save(base)
+            self.assertEqual(Preferences(profile).value, base)
+
+    def test_inline_032_settings_are_migrated_even_without_editing(self):
+        with TemporaryDirectory() as path:
+            profile = Path(path)
+            shared = profile / "monitor-settings.json"
+            for fields in ({"pinnedOnly": False}, {"disabled": ["slow", "compact"]}):
+                value = {**self.value, **fields}
+                shared.write_text(json.dumps(value))
+                self.assertEqual(Preferences(profile).value, value)
+                self.assertEqual(json.loads(shared.read_text()), self.value)
+                self.assertEqual(Preferences(profile).value, value)
+
+    def test_new_styles_survive_restart_without_invalidating_older_settings(self):
+        for style in ("cloud", "tech", "dial"):
+            with self.subTest(style=style), TemporaryDirectory() as path:
+                profile = Path(path)
+                prefs = Preferences(profile)
+                value = dict(self.value, miniSize=style, miniPinned=False, miniTransparency=40,
+                             pinnedOnly=True, disabled=["slow", "disk"])
+                prefs.save(value)
+                self.assertEqual(Preferences(profile).value, value)
+                common = json.loads(prefs.path.read_text())
+                self.assertNotIn("miniSize", common)
+                self.assertEqual(common["miniTransparency"], 40)
+                prefs.path.write_text(json.dumps(dict(common, miniSize="small")))
+                self.assertEqual(Preferences(profile).mini_settings["miniSize"], "small")
+                prefs.save(dict(value, miniSize="standard"))
+                self.assertEqual(Preferences(profile).mini_settings["miniSize"], "standard")
+
+    def test_invalid_alert_options_never_override_common_preferences(self):
+        with TemporaryDirectory() as path:
+            profile = Path(path)
+            prefs = Preferences(profile)
+            base = dict(self.value, autoCheck=False, shareActivity=False)
+            prefs.save(base)
+            for bad in ('{', '[]', '{"pinnedOnly":1}', '{"shareActivity":true}', '{"disabled":["low"]}',
+                        '{"disabled":[{}]}', '{"disabled":["disk","disk"]}'):
+                (profile / "monitor-alerts.json").write_text(bad)
+                self.assertEqual(Preferences(profile).value, base)
+
+    def test_rejected_common_save_does_not_commit_new_alert_options(self):
+        with TemporaryDirectory() as path:
+            profile = Path(path)
+            prefs = Preferences(profile)
+            value = dict(self.value, pinnedOnly=True)
+            prefs.save(value)
+            original = Path.replace
+            def blocked(source, dest):
+                if dest == prefs.path:
+                    raise PermissionError
+                return original(source, dest)
+            with patch.object(Path, "replace", blocked), self.assertRaises(OSError):
+                prefs.save(dict(value, pinnedOnly=False, autoCheck=False))
+            self.assertEqual(Preferences(profile).value, value)
+
+    def test_failed_inline_migration_keeps_original_file_and_choices(self):
+        with TemporaryDirectory() as path:
+            profile = Path(path)
+            shared = profile / "monitor-settings.json"
+            value = dict(self.value, pinnedOnly=True)
+            shared.write_text(json.dumps(value))
+            with patch.object(Path, "replace", side_effect=PermissionError), self.assertLogs(level="WARNING"):
+                loaded = Preferences(profile)
+            self.assertEqual(loaded.value, value)
+            self.assertEqual(json.loads(shared.read_text()), value)
 
     def test_banner_is_optional_and_boolean_only(self):
         with TemporaryDirectory() as path:

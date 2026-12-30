@@ -1,5 +1,6 @@
-import { useState } from 'react'
-import { ArrowLeft, CalendarDays } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import { Button } from 'framework7-react'
+import { ArrowLeft, CalendarDays, RefreshCw } from 'lucide-react'
 import { Pager, Period, useHistory } from './History.jsx'
 import { Segments } from './Controls.jsx'
 import { Meters, QuotaView, WeeklyUsage } from './Quota.jsx'
@@ -8,8 +9,8 @@ import { ExportReport } from './Insights.jsx'
 import { Fee } from './Fee.jsx'
 import { clock, count } from './sessions.mjs'
 import { dayLabel, historyParams } from './history.mjs'
-import { formatUSD } from './quota.mjs'
-import { lastDay, monthDays, tokenLabel } from './subscription.mjs'
+import { currentEdition, formatUSD } from './quota.mjs'
+import { lastDay, monthDays, quotaCheckText, tokenLabel } from './subscription.mjs'
 
 const sections=[['months','月度用量'],['weeks','周额度周期'],['quota','模型换算']]
 const anchors=Array.from({length:31},(_,i)=>i+1)
@@ -117,8 +118,30 @@ function DeviceSummary({sync}){
   </div>
 }
 
+function QuotaRefresh({tools}) {
+  const {quotaCheck:check,busy,send,disconnected,quotaError}=tools
+  const checking=check.state==='checking'||busy==='quota.refresh'
+  const disabled=!!busy||checking||disconnected
+  const state=disconnected||quotaError?'disconnected':checking?'checking':check.state
+  const stamp=at=>dayLabel(new Date(at*1000)).slice(5)+' '+clock(at)
+  return <div className="quota-refresh">
+    <span role="status">{quotaCheckText({state,checked:check.checked},stamp)}</span>
+    <Button type="button" disabled={disabled} aria-disabled={disabled} aria-busy={checking}
+      title="通过本机 Codex 查询当前账号的额度，不会发起模型任务" onClick={()=>{if(!disabled)send('quota.refresh')}}>
+      <RefreshCw aria-hidden="true"/>刷新额度
+    </Button>
+  </div>
+}
+
 export function Subscription({live,tools,billingDay,setBillingDay,onState,back,resets,prefs}) {
+  const opened=useRef(false)
+  useEffect(()=>{
+    if(opened.current||!live||!tools.quotaCheck||tools.busy||tools.disconnected)return
+    opened.current=true
+    if(tools.quotaCheck.state!=='checking')tools.send('quota.refresh')
+  },[live,tools])
   const [view,setView]=useState('months')
+  const [rateMode,setRateMode]=useState('current')
   const [pager,setPager]=useState({page:1,size:20})
   const [sample,setSample]=useState(()=>{
     const today=live?dayLabel(new Date()):'2026-12-21'
@@ -128,7 +151,8 @@ export function Subscription({live,tools,billingDay,setBillingDay,onState,back,r
   const projection=view==='quota'
   const params=projection?historyParams(sample,pager,'','all','quota'):{view,page:pager.page,size:pager.size}
   if(months&&billingDay) params.anchor=billingDay
-  const {data,previous,failed,query}=useHistory(live,params,onState,!!pager.snapshot)
+  if(projection&&params) params.tariff=currentEdition.id
+  const {data,previous,failed,query}=useHistory(live,params,onState,!!pager.snapshot,tools.quotaCheck?.checked)
   const pending=!!params&&!failed&&!data
   const ready=data?.ready
   const report=projection?data?.quota?.report:data?.report
@@ -163,9 +187,10 @@ export function Subscription({live,tools,billingDay,setBillingDay,onState,back,r
     {failed&&<div role="alert" className="notice">历史同步中断，正在重试</div>}
     {data?.refreshing&&<div className="catchup" role="status">正在补读历史 {data.progress.join(' / ')}</div>}
     <div className="scroll" aria-busy={pending} key={query}>
+      {live&&tools.quotaCheck&&<QuotaRefresh tools={tools}/>}
       {!params?<div className="empty">请选择有效的起止日期</div>:!ready?
         <div className="empty">{failed?'暂时无法读取订阅数据':'正在读取用量…'}</div>:
-        projection?<QuotaView {...{data,live,failed,now,prefs}}>{timeline}</QuotaView>:
+        projection?<QuotaView {...{data,live,failed,now,prefs,rateMode,setRateMode}}>{timeline}</QuotaView>:
         <section className="quota-view">
           <Meters {...{report,live,now,prefs}} stale={failed||live&&now-report?.at>900}/>
           {timeline}

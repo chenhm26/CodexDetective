@@ -79,17 +79,43 @@ class MacCodexTests(unittest.TestCase):
 class MacWindowTests(unittest.TestCase):
     url = "http://127.0.0.1:42107/"
 
-    def test_minimal_window_restores_frame_opacity_and_level(self):
+    def mock_window(self):
         framework = Mock(NSObject=object)
         with patch.dict(sys.modules, {name: framework for name in
                                       ("AppKit", "UserNotifications", "WebKit", "Foundation", "objc")}):
-            from macos.window import Window
-            framework.NSMaxX.return_value = 1280
-        window = Mock(normal=None)
-        window.win.frame.return_value.size.width = 184
-        window.win.screen.return_value.visibleFrame.return_value.origin.y = 0
+            import macos.window as host
+        self.enterContext(patch.object(host, "A", framework))
+        framework.NSMaxX.return_value = 1280
+        window = Mock(normal=None, mini_position=None)
+        window.win.frame.return_value.size = Mock(width=184, height=240)
+        window.win.screen.return_value.visibleFrame.return_value = Mock(
+            origin=Mock(x=0, y=25), size=Mock(width=1280, height=775))
         window.prefs.mini_settings = {"miniSize": "small", "miniPinned": False}
         window.prefs.mini_opacity = .6
+        return host.Window, window, framework
+
+    def test_cloud_uses_landscape_content_and_preserves_main_frame(self):
+        Window, window, app = self.mock_window()
+        app.NSScreen.screens.return_value = []
+        window.win.frame.return_value.origin = Mock(x=120, y=90)
+        window.prefs.mini_settings["miniSize"] = "cloud"
+        Window.compact(window, True)
+        window.win.setContentMinSize_.assert_called_with((288, 192))
+        window.win.setContentSize_.assert_called_with((342, 228))
+        window.prefs.save.side_effect = lambda value: window.prefs.mini_settings.update(value)
+        Window.handle(window, {"action": "preferences", "value": {"miniSize": "tech"}})
+        window.win.setContentMinSize_.assert_called_with((240, 104))
+        window.win.setContentSize_.assert_called_with((280, 116))
+        Window.handle(window, {"action": "preferences", "value": {"miniSize": "dial"}})
+        window.win.setContentMinSize_.assert_called_with((200, 190))
+        window.win.setContentSize_.assert_called_with((224, 212))
+        Window.handle(window, {"action": "preferences", "value": {"miniSize": "standard"}})
+        window.win.setContentSize_.assert_called_with((368, 192))
+        Window.compact(window, False)
+        window.win.setFrame_display_.assert_called_with(window.win.frame.return_value, True)
+
+    def test_minimal_window_restores_frame_opacity_and_level(self):
+        Window, window, _ = self.mock_window()
         Window.compact(window, True)
         window.pin.assert_called_with(False)
         window.prefs.mini_settings["miniPinned"] = True
@@ -101,6 +127,27 @@ class MacWindowTests(unittest.TestCase):
         window.win.setFrame_display_.assert_called_with(window.win.frame.return_value, True)
         window.win.setAlphaValue_.assert_called_with(1)
         window.win.setLevel_.assert_called_with(window.win.level.return_value)
+
+    def test_reopening_mini_on_another_screen_and_after_it_is_disconnected(self):
+        Window, window, framework = self.mock_window()
+        secondary = Mock()
+        secondary.visibleFrame.return_value = Mock(origin=Mock(x=-1280, y=0), size=Mock(width=1280, height=760))
+        primary = window.win.screen.return_value
+        framework.NSScreen.screens.return_value = [primary, secondary]
+        framework.NSPointInRect.side_effect = lambda p, rect: p[0] < 0 and rect is secondary.frame.return_value
+        frame = window.win.frame.return_value
+        Window.compact(window, True)
+        window.win.setFrameOrigin_.assert_called_with((1078, 43))
+        frame.origin.x, frame.origin.y = -840, 178
+        Window.compact(window, False)
+        frame.origin.x, frame.origin.y = 45, 60
+        Window.compact(window, True)
+        window.win.setFrameOrigin_.assert_called_with((-840, 178))
+        frame.origin.x, frame.origin.y = -840, 178
+        Window.compact(window, False)
+        framework.NSScreen.screens.return_value = [primary]
+        Window.compact(window, True)
+        window.win.setFrameOrigin_.assert_called_with((0, 178))
 
     @unittest.skipUnless(sys.platform == "darwin", "AppKit runtime")
     def test_native_callbacks_have_callable_completion_handlers(self):
@@ -151,11 +198,11 @@ class MacWindowTests(unittest.TestCase):
         self.assertTrue(message(self.url, self.url, True, pin, False))
         for source, main in [(self.url+"other", True), (self.url, False), (None, True)]:
             self.assertIsNone(message(self.url, source, main, pin, False))
-        for action in ["update.check", "update.dmg"]:
-            payload = json.dumps(dict(id=1, action=action))
+        for command in (dict(action="update.check"), dict(action="update.restart", confirm=True)):
+            payload = json.dumps(dict(id=1, **command))
             self.assertIsNotNone(message(self.url, self.url, True, payload, False))
             self.assertIsNone(message(self.url, self.url, True, payload, True))
-        for action in ["window.close", "update.save", "update.zip", "update.deb", "unknown"]:
+        for action in ["window.close", "update.save", "update.zip", "update.deb", "update.dmg", "unknown"]:
             payload = json.dumps(dict(id=1, action=action))
             self.assertIsNone(message(self.url, self.url, True, payload, False))
 

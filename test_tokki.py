@@ -215,7 +215,7 @@ class DesktopTests(unittest.TestCase):
         def serve(home, **kwargs):
             return desktop_server(home,self.page,**kwargs)
         with patch.object(sys, "platform", "win32"), patch("tokki.Instance") as instance, patch("desktop_window.show"), \
-             patch("tokki.ResetFeed"), \
+             patch("tokki.ResetFeed"), patch("account_quota.read_quota",side_effect=TimeoutError), \
              patch("tokki.desktop_server",side_effect=serve), patch.object(sys,"frozen",True,create=True), \
              patch.object(sys,"executable",str(app/"CodexDetective.exe")):
             instance.return_value.__enter__.return_value.primary = True
@@ -227,6 +227,43 @@ class DesktopTests(unittest.TestCase):
             run(self.home)
             self.assertEqual(marker.read_bytes(),b"preserve")
             self.assertFalse((self.home/"sync").exists())
+
+    def test_desktop_quota_is_asynchronous_and_uses_the_private_bridge_only(self):
+        from account_quota import decode_limits
+        from desktop_actions import DesktopActions
+        from test_account_quota import response
+        from unittest.mock import Mock
+        now = int(time.time())
+        entered,release = threading.Event(),threading.Event()
+        def lookup(home,stop):
+            entered.set()
+            release.wait(5)
+            return decode_limits(response(0,now+604798),now)
+        with patch("account_quota.read_quota",side_effect=lookup) as query, \
+             patch("reset_feed.fetch",side_effect=TimeoutError), \
+             desktop_server(self.home,self.page,watch_resets=True,watch_quota=True) as server:
+            actions = DesktopActions(server,Mock(),None,None)
+            try:
+                self.assertTrue(entered.wait(3))
+                self.assertEqual(json.loads(server.read_sessions(1))["quotaCheck"]["state"],"checking")
+                self.assertEqual(self.fetch(server,"/quota.refresh",{"X-Codex-Monitor":"1"})[0],404)
+                actions.request({"id":1,"action":"quota.refresh"})
+                self.assertEqual(query.call_count,1)
+                release.set()
+                deadline = time.monotonic()+5
+                while server.history.report is None and time.monotonic()<deadline:
+                    time.sleep(.02)
+                result = json.loads(server.read_sessions(24))
+                self.assertEqual(result["quotaCheck"],dict(state="ok",checked=now))
+                self.assertEqual(result["meter"]["used"],0)
+                self.assertNotIn("private-account",json.dumps(result))
+                actions.request({"id":2,"action":"quota.refresh"})
+                self.assertEqual(server.history.quota_check.view()["state"],"checking")
+            finally:
+                release.set()
+                actions.close()
+        self.assertTrue(server.history.stop.is_set())
+        self.assertFalse(server.history.quota_check.request())
 
     def test_reset_network_never_blocks_first_session_and_stops_with_desktop(self):
         entered, release = threading.Event(), threading.Event()
@@ -245,6 +282,7 @@ class DesktopTests(unittest.TestCase):
                 self.assertEqual(code,200)
                 self.assertEqual(json.loads(body)["resets"]["state"],"checking")
                 self.assertEqual(json.loads(body)["resets"]["deviceSync"],{"enabled":False})
+                self.assertNotIn("quotaCheck",json.loads(body))
             finally:
                 release.set()
         self.assertTrue(server.resets.stop.is_set())
@@ -272,7 +310,9 @@ class DesktopTests(unittest.TestCase):
         from tokki import PAGE
         public = Path(__file__).parent/"preview/public"
         with desktop_server(self.home,self.page) as server:
-            for name in ("monitor.png","dragon.png","detective.png","lens-frame.webp","lens-expressions.webp"):
+            for name in ("monitor.png","dragon.png","detective.png","lens-frame.webp","lens-expressions.webp",
+                         "week-sun.webp","week-cloud.webp","cloud-base.webp","cloud-heads.webp",
+                         "cloud-parts.webp","cloud-detail.webp","cloud-collar.webp"):
                 with self.subTest(name=name):
                     with closing(HTTPConnection("127.0.0.1",server.server_port,timeout=3)) as conn:
                         conn.request("GET","/"+name)

@@ -20,7 +20,7 @@ function timestamp(time) {
   return dayLabel(new Date(time*1000)).slice(5)+' '+clock(time)
 }
 
-export function useHistory(live, params, onState, fixed=false) {
+export function useHistory(live, params, onState, fixed=false, refreshAt) {
   const query = params && new URLSearchParams(params).toString()
   const [result, setResult] = useState({})
   useEffect(()=>{
@@ -52,7 +52,7 @@ export function useHistory(live, params, onState, fixed=false) {
     }
     load()
     return ()=>{ controller.abort(); clearTimeout(timer) }
-  },[query,live,onState,fixed])
+  },[query,live,onState,fixed,refreshAt])
   return {data:query===result.query?result.data:null,failed:query===result.query&&result.failed,
     previous:result.project===params?.project?result.data:null,query}
 }

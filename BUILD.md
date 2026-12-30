@@ -19,6 +19,7 @@ go test ./capture/main.go ./capture/main_test.go
 python -m venv .tokki-build\venv
 $py = ".\.tokki-build\venv\Scripts\python.exe"
 & $py -m pip install -r windows\requirements.txt
+go test ./windows/relaunch.go ./windows/relaunch_test.go
 & $py -B -m unittest -q
 & $py -B -m unittest -q preview.test_history preview.test_live preview.test_cycles preview.test_monthly preview.test_pricing
 $version = & $py -c "from updates import VERSION; print(VERSION)"
@@ -35,7 +36,7 @@ $version = & $py -c "from updates import VERSION; print(VERSION)"
 python3.13 -m venv .tokki-build/mac-venv
 py=.tokki-build/mac-venv/bin/python
 "$py" -m pip install -r macos/requirements.txt
-"$py" -B -m unittest -q test_macos test_macos_build test_updates
+"$py" -B -m unittest -q test_macos test_macos_build test_updates test_desktop_update
 "$py" macos/build.py
 ```
 
@@ -47,8 +48,8 @@ py=.tokki-build/mac-venv/bin/python
 
 ```sh
 sudo apt update
-sudo apt install python3 python3-cryptography python3-gi zstd gir1.2-gtk-3.0 gir1.2-webkit2-4.1 gir1.2-notify-0.7 ca-certificates desktop-file-utils xvfb xauth dbus-x11 fonts-wqy-microhei
-/usr/bin/python3 -B -m unittest -q test_linux test_linux_build test_updates test_tokki test_desktop_actions test_ssh_sync preview.test_history
+sudo apt install python3 python3-cryptography python3-gi zstd gir1.2-gtk-3.0 gir1.2-webkit2-4.1 gir1.2-notify-0.7 ca-certificates pkexec desktop-file-utils xvfb xauth dbus-x11 fonts-wqy-microhei
+/usr/bin/python3 -B -m unittest -q test_linux test_linux_build test_updates test_desktop_update test_tokki test_desktop_actions test_ssh_sync preview.test_history
 dbus-run-session -- xvfb-run -a -s "-screen 0 1440x1000x24" /usr/bin/python3 -B linux/build.py
 ```
 
@@ -58,6 +59,6 @@ dbus-run-session -- xvfb-run -a -s "-screen 0 1440x1000x24" /usr/bin/python3 -B 
 
 ## 更新来源
 
-默认地址为 [chenhm26/CodexDetective 的最新正式版](https://api.github.com/repos/chenhm26/CodexDetective/releases/latest)。客户端读取 [GitHub Release](https://docs.github.com/en/rest/releases/releases#get-the-latest-release) 中的版本标签、文件名、大小和 [SHA-256 摘要](https://docs.github.com/en/rest/releases/assets#get-a-release-asset)。下载到临时文件并校验通过后，才写入用户选定的位置。校验值与安装包来自同一发布渠道，不能代替发布者的代码签名。
+默认地址为 [chenhm26/CodexDetective 的最新正式版](https://api.github.com/repos/chenhm26/CodexDetective/releases/latest)。客户端读取 [GitHub Release](https://docs.github.com/en/rest/releases/releases#get-the-latest-release) 中的版本标签、文件名、大小和 [SHA-256 摘要](https://docs.github.com/en/rest/releases/assets#get-a-release-asset)。下载后校验并暂存。用户确认重启时再核对文件。Windows 的临时助手等本实例退出后静默运行安装程序或替换免安装版文件。Mac 在原位置交换应用。Linux 通过系统授权调用安装在系统目录中的校验程序，用 APT 升级。校验值与安装包来自同一发布渠道，不能代替发布者的代码签名。
 
 独立发行衍生版本前，请更换 `updates.py` 的 `REPOSITORY`、测试样例、应用标识与[品牌素材](ARTWORK.md)。使用 `v主版本.次版本.修订号` 标签。在同一条正式发布记录中上传对应平台的原始文件，避免重命名。草稿和预发布版不会触发升级。

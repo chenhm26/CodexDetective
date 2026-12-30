@@ -29,6 +29,7 @@ async page=>{
       throw Error('悬浮窗没有保留标题末尾')
     rows=[{...a,finished:true,outcome:'aborted',endedAt:++time},b]
     await page.getByText('已中止',{exact:true}).waitFor()
+    await page.locator('.mini').hover()
     await button('返回主窗口').click()
     await page.setViewportSize({width:900,height:640})
     await check('57.5')

@@ -20,7 +20,9 @@ class MacBundleTests(unittest.TestCase):
         self.page = self.contents / "Resources/preview/exports/desktop.html"
         self.page.write_bytes(b'<script type="module" src="./desktop.js"></script>')
         self.page.with_name("desktop.js.gz").write_bytes(gzip.compress(
-            b"codexDetective monitor.png dragon.png detective.png lens-frame.webp lens-expressions.webp"))
+            b"codexDetective monitor.png dragon.png detective.png lens-frame.webp lens-expressions.webp "
+            b"cloud-base.webp cloud-heads.webp cloud-parts.webp cloud-detail.webp cloud-collar.webp "
+            b"week-sun.webp week-cloud.webp"))
 
     def test_missing_lens_expressions_fails_before_launch(self):
         from macos.verify import check_contents
@@ -53,6 +55,7 @@ class MacBundleTests(unittest.TestCase):
     def test_disallow_windows_binaries_and_user_data(self):
         from macos.verify import check_contents
         for name in ("CodexSpeedCapture.exe", "history.sqlite3", "user.jsonl", "monitor-settings.json",
+                     "monitor-alerts.json",
                      "update-channel.txt", "auth.json", "activity-id.txt", "device-sync.key", "device-sync-id.key"):
             with self.subTest(name=name):
                 item = self.contents / "Resources" / name

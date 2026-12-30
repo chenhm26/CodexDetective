@@ -4,12 +4,13 @@
   font-size:13px; background:var(--warning); color:var(--surface);
 }
 .common-issues {
-  width:min(100%,790px); margin:6px auto 24px; font-size:15px; line-height:1.6;
+  width:min(100%,830px); margin:4px auto 30px; flex:none; font-size:15px; line-height:1.6;
   color:var(--text); overflow-wrap:anywhere;
 }
 .common-issues section { padding:22px 0; border-bottom:1px solid var(--rule); }
 .common-issues section:first-child { padding-top:0; }
-.issue-heading,.issue-heading label,.issue-heading>button,.pause-advice>button,.rule-result {
+.common-issues section:last-child { border:0; padding-bottom:0; }
+.issue-heading,.issue-heading label,.issue-heading>button,.rule-result {
   display:flex; align-items:center; gap:8px;
 }
 .issue-heading,.rule-result { justify-content:space-between; flex-wrap:wrap; }
@@ -27,28 +28,37 @@
 .account-advice { display:flex; align-items:flex-start; gap:8px; font-weight:550; color:var(--ink); }
 .account-advice svg { margin-top:2px; }
 .common-issues .warning { color:var(--warning); }
-.issue-heading>button,.pause-advice>button,.common-issues summary {
+.issue-heading>button,.common-issues summary {
   min-height:40px; color:var(--accent); font-size:14px; cursor:pointer; border-radius:5px;
 }
 .common-issues button:disabled { color:var(--muted); cursor:default; }
-.issue-heading button svg,.pause-advice button svg { width:16px; height:16px; }
+.issue-heading button svg,.copy-action button svg { width:16px; height:16px; }
 .rule-result { padding-top:14px; gap:12px; }
 .rule-result>div { flex:1 1 280px; }
 .rule-result p { margin-top:2px; font-weight:550; }
-.rule-result small,.common-issues .rule-limit,.common-issues details,.pause-advice span {
+.rule-result small,.common-issues .rule-limit,.common-issues details,.copy-action span {
   color:var(--muted); font-size:13px;
 }
-.rule-result .button {
+.copy-action .button,.rule-result .button {
   flex:none; width:auto; --f7-button-height:38px; --f7-button-padding-horizontal:17px;
   --f7-button-font-size:15px; --f7-button-text-color:var(--accent);
 }
-.rule-result .button.button-fill { color:var(--surface); background:var(--accent); }
+.copy-action .button.button-fill,.rule-result .button.button-fill { color:var(--surface); background:var(--accent); }
 .rules-confirm .primary:enabled:hover { background:var(--accent); }
 .common-issues .rule-limit { margin-top:12px; }
-.rules-confirm ul { padding-left:20px; font-size:14px; line-height:1.6; overflow-wrap:anywhere; }
-.rules-confirm li+li { margin-top:7px; }
-.pause-advice p { user-select:text; }
-.pause-advice button { margin-top:6px; }
+.rules-confirm pre { white-space:pre-wrap; font:inherit; line-height:1.65; overflow-wrap:anywhere; user-select:text; }
+.config-actions { display:flex; align-items:center; gap:6px 12px; flex-wrap:wrap; margin-top:14px; }
+.config-actions>.button { flex:none; width:auto; gap:6px; min-height:40px; padding:0 14px; }
+.config-actions>.button svg { width:16px; height:16px; }
+.config-actions>.button.button-fill { background:var(--accent); color:var(--surface); }
+.config-actions .copy-action { margin:0; }
+.copy-action { display:flex; gap:8px 12px; align-items:center; flex-wrap:wrap; margin:10px 0; }
+.copy-action .button { gap:6px; min-height:40px; }
+.copy-action p { user-select:text; flex-basis:100%; }
+.account-advice svg { flex:none; }
+.account-advice h3 { color:inherit; margin-bottom:3px; }
+.common-issues details+details { padding-top:0; }
+.common-issues summary:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
 .common-issues details { padding-top:10px; }
 .common-issues summary { line-height:40px; }
 @media(max-width:1199px) {
@@ -62,6 +72,122 @@
   .account-values div { display:flex; align-items:center; justify-content:space-between; min-height:38px; }
   .account-values div+div { border-top:1px solid var(--line); }
   .account-values dd { font-size:16px; }
-  .rule-result .button { width:100%; --f7-button-height:44px; }
+  .config-actions>.button,.config-actions .copy-action { width:100%; min-height:44px; }
+  .copy-action .button,.rule-result .button { width:100%; --f7-button-height:44px; }
   .issues-link b { width:14px; height:14px; top:0; right:0; font-size:11px; }
+}
+
+
+.diagnostic .account-advice { margin:18px 0; }
+.diagnostic .issue-heading .account-advice { flex:1 1 130px; margin:4px 0; }
+.diagnostic .rule-result { margin-top:18px; border-top:1px solid var(--rule); }
+.diagnostic .switch-row { padding-top:6px; }
+.diagnostic .backup-heading { margin-top:24px; }
+.storage-list { list-style:none; padding:0; margin:10px 0 0; font-variant-numeric:tabular-nums; }
+.storage-list li {
+  display:flex; gap:10px 18px; flex-wrap:wrap; align-items:center; padding:13px 0;
+  border-block-end:1px solid var(--rule);
+}
+.storage-list li>div { flex:1 1 310px; min-width:0; }
+.storage-list strong { color:var(--ink); font-size:16px; }
+.storage-list small { font-size:13px; color:var(--muted); }
+.storage-measures { display:flex; flex-wrap:wrap; gap:1px 15px; font-size:14px; }
+.storage-list button {
+  display:inline-flex; align-items:center; gap:5px; font-size:14px; color:var(--accent);
+  min-height:42px; min-width:54px; justify-content:center;
+}
+.storage-list button svg { width:16px; height:16px; }
+.config-confirm p { margin:10px 0; line-height:1.6; }
+.confirm-exit { display:flex; gap:8px; align-items:center; min-height:44px; cursor:pointer; }
+.confirm-exit input { flex:none; width:17px; height:17px; appearance:auto; accent-color:var(--accent); }
+@media(max-width:620px) {
+  .storage-list li { gap:0 8px; }
+  .storage-list li>div { flex-basis:100%; }
+  .storage-list button { min-height:44px; }
+}
+.checks-bar,.checks-status,.checks-bar>button,.issue-toggle small,.inline-operation,.service-row,.visit-task {
+  display:flex; align-items:center; gap:8px;
+}
+.checks-bar { gap:4px; min-height:48px; }
+.checks-status { gap:12px; margin-right:auto; line-height:1.4; }
+.checks-status>svg { color:var(--accent); width:25px; height:25px; }
+.checks-status[data-risk]>svg,.issue-row:is([data-risk],[data-unavailable]) .issue-toggle small { color:var(--warning); }
+.checks-status .missing-link { min-height:44px; text-align:left; cursor:pointer; }
+.checks-status .missing-link:hover strong { color:var(--accent); }
+.checks-status strong { color:var(--ink); font-size:18px; font-weight:620; }
+.checks-status small { display:block; color:var(--muted); font-size:13px; font-variant-numeric:tabular-nums; }
+.checks-bar>button,.inline-operation,.visit-task,.service-row button {
+  min-height:42px; justify-content:center; color:var(--accent); cursor:pointer; font-size:14px; font-weight:520;
+}
+.checks-bar>button { border-radius:9px; padding:0 11px; }
+.checks-bar>button:last-child { color:var(--text); }
+.checks-bar>button svg,.inline-operation svg { width:17px; height:17px; }
+.diagnosis-list>h2 {
+  margin:19px 0 7px 16px; font-size:14px; line-height:20px; color:var(--muted); font-weight:570;
+}
+.issue-row { background:var(--surface); position:relative; scroll-margin:8px; }
+.diagnosis-list>.issue-row:first-child { margin-top:14px; }
+.issue-row[data-first] { border-top-left-radius:14px; border-top-right-radius:14px; }
+.issue-row[data-last] { border-bottom-left-radius:14px; border-bottom-right-radius:14px; }
+.issue-row:not([data-last])::after {
+  content:''; position:absolute; bottom:0; left:53px; right:0; height:1px; background:var(--line); pointer-events:none;
+}
+.issue-toggle {
+  width:100%; display:grid; grid-template-columns:22px minmax(100px,1fr) auto 16px;
+  align-items:center; gap:13px; text-align:left; padding:10px 18px; min-height:47px;
+  border-radius:inherit; font-size:15px; line-height:1.4; font-weight:530; color:var(--ink);
+  cursor:pointer; scroll-margin:8px;
+}
+.issue-toggle>svg { color:var(--muted); width:19px; height:19px; }
+.issue-toggle .disclosure { width:16px; height:16px; color:var(--muted); transition:transform .18s ease-out; }
+.issue-toggle small { font-size:14px; font-weight:400; color:var(--muted); text-align:right; justify-content:end; font-variant-numeric:tabular-nums; }
+.issue-toggle small svg { width:16px; height:16px; }
+.issue-toggle[aria-expanded=true] { color:var(--accent); border-bottom-left-radius:0; border-bottom-right-radius:0; }
+.issue-toggle[aria-expanded=true]>svg { color:inherit; }
+.issue-toggle[aria-expanded=true] .disclosure { transform:rotate(90deg); }
+.common-issues button:focus-visible { outline:2px solid var(--accent); outline-offset:-3px; }
+.issue-content { padding:4px 24px 19px 53px; font-size:14px; }
+.issue-content>section,.issue-content .extra-protection { padding:13px 0; border-bottom:1px solid var(--line); }
+.issue-content .extra-protection:last-child { border:0; padding-bottom:0; }
+.issue-content h2,.issue-content h3 { font-size:15px; }
+.issue-content .switch-row { display:flex; justify-content:space-between; align-items:center; min-height:40px; }
+.account-values { border-radius:10px; background:var(--paper); }
+.account-values dd { font-size:18px; }
+.issue-content .rule-result { padding-top:8px; margin-top:6px; }
+.issue-content .rule-limit { margin:5px 0; }
+.extra-protection .button { width:fit-content; margin-top:10px; font-size:14px; min-height:36px; padding:0 16px; color:var(--accent); }
+.issue-content .reading { font-variant-numeric:tabular-nums; margin:4px 0; }
+.inline-operation { display:inline-flex; margin-right:15px; text-align:left; overflow-wrap:anywhere; max-width:100%; }
+.visit-task,.service-row { justify-content:space-between; width:100%; text-align:left; border-top:1px solid var(--line); }
+.service-row button { flex:none; }
+.change-confirm code { display:block; white-space:pre-wrap; overflow-wrap:anywhere; background:var(--paper); padding:10px; font-size:13px; }
+.change-confirm ul { padding-left:20px; line-height:1.65; }
+@media(hover:hover){
+  .issue-toggle:hover,.checks-bar>button:hover { background:var(--selection); }
+  .service-row button:hover,.inline-operation:hover { text-decoration:underline; }
+}
+@media(max-width:620px){
+  .common-issues { margin:6px auto 20px; }
+  .checks-bar { gap:0; }
+  .checks-bar>button { padding:0 7px; min-width:38px; min-height:44px; }
+  .checks-status { gap:8px; }
+  .checks-status strong { font-size:16px; }
+  .checks-status small { font-size:12px; }
+  .issue-toggle { padding:11px 12px; gap:9px; grid-template-columns:19px minmax(80px,1fr) minmax(0,auto) 14px; min-height:49px; }
+  .issue-toggle small { font-size:13px; gap:4px; }
+  .issue-toggle>svg { width:18px; height:18px; }
+  .issue-toggle .disclosure { width:14px; }
+  .issue-content { padding:4px 14px 14px; }
+  .diagnosis-list>h2 { margin-left:12px; margin-top:15px; }
+  .issue-row:not([data-last])::after { left:40px; }
+  .extra-protection .button { min-height:44px; width:100%; }
+  .checks-settings .switch-row { flex-wrap:nowrap; }
+  .common-issues .issue-heading .switch-row { flex:1 1 auto; }
+}
+@media(max-width:380px){
+  .checks-status>svg,.run-checks svg,.issue-toggle small svg { display:none; }
+  .issue-toggle small { max-width:108px; }
+}
+@media(prefers-reduced-motion:reduce){
+  .issue-toggle .disclosure { transition:none; }
 }

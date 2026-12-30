@@ -9,6 +9,13 @@ const format=atOffset(8)
 const day={type:'day',dayStart:1798531200,dayEnd:1798617600}
 const estimate={start:1798585200,end:1798592400,model:'gpt-6.3-astra'}
 
+test('账号确认新周期后收起旧预告，保留下一次预告',()=>{
+  const applied={...bulletin,forecast:null,restoredAt:estimate.start}
+  assert.deepEqual(resetSummary(applied,'pro',format),
+    {label:'本周额度已重置',reason:'12-30 07:00 开始新周期',announced:false})
+  assert.equal(resetSummary({...applied,forecast:day},'pro',format).announced,true)
+})
+
 test('日期已预告但推理无结论时单列历史参考，不当成 AI 给出的时间',()=>{
   const referenceWindow={start:1798581600,end:1798588800,days:2}
   const feed={...bulletin,forecast:{...day,referenceWindow}}

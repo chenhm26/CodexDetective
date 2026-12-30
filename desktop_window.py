@@ -9,7 +9,6 @@ from collections import deque
 from pathlib import Path
 
 from desktop_actions import DesktopActions, open_external, parse_request
-from updates import INSTALLER, PORTABLE
 from monitor_settings import NOTICES, allowed_notice, notice_title
 from window_frame import COMMANDS, enable_drag_regions, install_frame, post_command, post_resize
 from window_tray import TrayWindow
@@ -25,7 +24,7 @@ def show_system_notice(tray, icons, settings, kind, *, compact, visible, minimiz
     if not allowed_notice(settings, kind, time.time()):
         return
     tray.Visible = True
-    icon = icons.Warning if kind in ("diff", "low", "account") else getattr(icons, "None")
+    icon = icons.Warning if kind in ("diff", "low", "account", "disk", "config") else getattr(icons, "None")
     tray.ShowBalloonTip(5000, notice_title(kind), NOTICES[kind], icon)
     return True
 
@@ -55,13 +54,6 @@ def select_file(form, action):
             dialog.Title = "选择本地回包文件"
             dialog.Filter = "回包或事件流|*.json;*.jsonl;*.sse;*.txt"
             dialog.CheckFileExists = True
-        elif action in ("update.save", "update.zip"):
-            portable = action == "update.zip"
-            dialog.Title = "保存新版免安装包" if portable else "保存新版安装包"
-            dialog.Filter = "Windows 免安装包|*.zip" if portable else "Windows 安装包|*.exe"
-            dialog.FileName = PORTABLE if portable else INSTALLER
-            dialog.DefaultExt = "zip" if portable else "exe"
-            dialog.OverwritePrompt = True
         else:
             dialog.Title = "导出请求明细"
             dialog.Filter = "CSV 表格|*.csv"
@@ -155,7 +147,8 @@ def run_window(url, title, icon, profile, instance, server, check):
     tray = TrayWindow(form, prefs, send, save_preferences, scale, browser=browser)
     tools = DesktopActions(server, send, lambda action: select_file(form, action),
                            lambda value: setattr(form, "TopMost", value), tray.set_compact,
-                           auto_check=not check and prefs.auto_check)
+                           diagnostics=not check, auto_check=not check and prefs.auto_check,
+                           exit_for_update=None if check else tray.exit)
     account = AccountWatch(tools.worker.submit, send)
 
     def notify(kind):
@@ -217,6 +210,7 @@ def run_window(url, title, icon, profile, instance, server, check):
             last_maximized = None
             opening.Hide()
             tools.last_phase = None
+            tools.replay_update()
         elif not loaded:
             error = "无法打开本机监控页面，请重新启动侦探姬。"
 
@@ -254,6 +248,7 @@ def run_window(url, title, icon, profile, instance, server, check):
         if not loaded:
             opening.Text = server.startup_text()
         if loaded and not error:
+            tray.sync_hover()
             maximized = form.WindowState == FormWindowState.Maximized
             if frame is not None and maximized != last_maximized:
                 last_maximized = maximized
@@ -278,6 +273,8 @@ def run_window(url, title, icon, profile, instance, server, check):
                         send({"id":data["id"], "error":f"桌面操作失败（{type(exc).__name__}），请重试。"})
             now = time.monotonic()
             tools.tick(now)
+            if tray.exiting:
+                return
             if not check:
                 account.tick(now, enabled=prefs.watch_account)
                 tray.set_update(tools.update_version)

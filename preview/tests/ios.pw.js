@@ -98,6 +98,7 @@ async page => {
   if(await floating.locator('.lens-unit').evaluate(el=>getComputedStyle(el).opacity!=='1'))
     throw Error('打开迷你窗后没有显示速度单位')
   await page.keyboard.press('Tab')
+  await floating.hover()
   for(const name of ['返回主窗口','关闭悬浮窗'])
     await floating.getByRole('button',{name}).click({trial:true})
   if(await floating.evaluate(n=>getComputedStyle(n).backgroundColor!=='rgba(0, 0, 0, 0)'))

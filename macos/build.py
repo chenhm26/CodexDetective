@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if __name__ == "__main__":
     sys.path.insert(0, str(ROOT))
 from desktop_build import desktop_files, shared_licenses
+from preview.artwork import ARTWORK_FILES
 from macos.verify import BUNDLE, NAME, verify_image
 from updates import VERSION
 
@@ -72,7 +73,7 @@ def freeze():
     assets = desktop_files(page, CACHE / "desktop")
     files = [*((p, "preview/exports") for p in assets),
              *((ROOT / "preview/public" / name, "preview/public")
-               for name in ("monitor.png", "dragon.png", "detective.png", "lens-frame.webp", "lens-expressions.webp")),
+               for name in ARTWORK_FILES),
              (ROOT / "preview/src/rates.json", "preview/src"),
              (ROOT / "preview/usage_stream.py", "preview"), (notices(), ".")]
     args = [sys.executable, "-m", "PyInstaller", "--windowed", "--onedir", "--target-arch", "arm64",

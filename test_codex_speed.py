@@ -38,6 +38,94 @@ def record(second, kind, data):
     }, separators=(",", ":")) + "\n").encode()
 
 
+class CompactionTests(unittest.TestCase):
+    def setUp(self):
+        self.s = Session("abc")
+        self.s.feed(event(1, "task_started", turn_id="t1"))
+
+    def compact(self, at, key, **extra):
+        self.s.feed(record(at, "compacted", {"compaction_response_id": key, **extra}))
+
+    def test_usage_must_increase_after_the_first_of_three_compressions(self):
+        self.s.feed(usage(3, 20, 20))
+        for t in (5, 150, 605):
+            self.compact(t, str(t), trigger="auto")
+        self.assertIsNone(self.s.compaction_status(605))
+        self.s.feed(usage(606, 10, 30))
+        self.assertIsNone(self.s.compaction_status(606))
+        self.compact(610, "last", trigger="auto")
+        self.assertEqual(self.s.compaction_status(610), {"count": 3, "auto": True, "at": 610})
+        self.assertIsNone(self.s.compaction_status(1211))
+
+    def test_duplicate_manual_foreign_and_replayed_context_are_ignored(self):
+        self.compact(10, "first")
+        self.s.feed(event(10, "context_compacted"))
+        self.compact(25, "first")
+        self.compact(30, "manual", trigger="manual")
+        self.s.feed(event(30, "context_compacted"))
+        self.compact(45, "other", latest_token_usage_record={"turn_id": "t0"})
+        self.compact(46, "elsewhere", latest_token_usage_record={"thread_id": "abc2"})
+        self.s.feed(record(50, "response_item", {"text": "context_compacted"}))
+        self.s.feed(usage(51, 20, 20))
+        self.compact(52, "second")
+        self.assertIsNone(self.s.compaction_status(52))
+        self.s.feed(event(55, "context_compacted", turn_id="t1"))
+        self.assertEqual(self.s.compaction_status(55), {"count": 3, "auto": False, "at": 55})
+        self.s.feed(event(56, "turn_aborted", turn_id="t1"))
+        self.assertIsNone(self.s.compaction_status(56))
+
+    def test_new_turn_and_deadline_never_inherit_old_compressions(self):
+        for t in (2, 5, 10):
+            self.s.feed(event(t, "context_compacted", trigger="auto"))
+        self.s.feed(usage(11, 15, 15))
+        self.assertIsNone(self.s.compaction_status(10))
+        self.assertTrue(self.s.compaction_status(11)["auto"])
+        self.s.feed(event(12, "task_started", turn_id="next"))
+        self.s.feed(usage(13, 10, 10, turn="next"))
+        self.assertIsNone(self.s.compaction_status(14))
+
+    def test_first_live_read_covers_ten_minutes_but_meter_stays_at_one(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "rollout-abc.jsonl"
+            filler = record(390, "response_item", {"text": "x" * 550000})
+            path.write_bytes(event(1, "task_started", turn_id="t1") + event(2, "context_compacted") +
+                             usage(3, 7, 7) + event(300, "context_compacted") + filler +
+                             usage(400, 10, 17) + usage(590, 10, 27) + event(600, "context_compacted"))
+            s = Session("abc")
+            s.read(path, 600)
+            self.assertEqual(s.compaction_status(600)["count"], 3)
+            self.assertEqual(s.minute_tokens(600), 10)
+
+    def test_cold_tail_begins_with_identified_compaction_before_first_counter(self):
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "rollout-abc.jsonl"
+        prefix = (event(1, "task_started", turn_id="t1") + usage(2, 10, 10)
+                  + record(20, "response_item", {"text": "x" * 550000})
+                  + record(270, "response_item", {"text": "waiting"}))
+        tail = (usage(354, 10, 20) + event(520, "context_compacted", turn_id="t1")
+                + usage(524, 10, 30) + event(870, "context_compacted", turn_id="t1")
+                + usage(874, 10, 40))
+        for first in (event(350, "context_compacted", turn_id="t1"),
+                      record(350, "compacted", {"latest_token_usage_record": {"turn_id": "t1", "thread_id": "abc"}})):
+            path.write_bytes(prefix + first + tail)
+            live, full = Session("abc"), Session("abc")
+            live.read(path, 900)
+            full.read(path, 900, full=True)
+            self.assertEqual(live.compaction_status(900), full.compaction_status(900))
+            self.assertEqual(live.compaction_status(900)["count"], 3)
+            self.assertEqual((live.minute_tokens(900), len(live.calls)), (10, 3))
+
+    def test_cold_compaction_never_inherits_another_thread_or_turn(self):
+        for first in (dict(turn_id="t1", thread_id="other"), dict(turn_id="old"),
+                      dict(turn_id="t1", latest_token_usage_record={"turn_id": "old"}),
+                      dict(turn_id="t1", trigger="manual"), dict(turn_id="t1", latest_token_usage_record={"thread_id":"other"})):
+            session = Session("abc")
+            session.feed(event(350, "context_compacted", **first))
+            session.feed(usage(354, 10, 20))
+            session.feed(event(520, "context_compacted", turn_id="t1"))
+            session.feed(event(870, "context_compacted", turn_id="t1"))
+            self.assertIsNone(session.compaction_status(900))
+
+
 class SpeedTests(unittest.TestCase):
     def setUp(self):
         self.session = Session("abc")

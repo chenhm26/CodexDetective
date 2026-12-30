@@ -11,15 +11,15 @@ from pathlib import Path
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from updates import VERSION
+from preview.artwork import ARTWORK_FILES
 
 NAME = "Codex 侦探姬"
 BUNDLE = "io.codexdetective.desktop"
 BINARIES = ("MacOS/CodexDetective", "Frameworks/capture/CodexSpeedCapture")
 REQUIRED = (*BINARIES, "Resources/preview/exports/desktop.html", "Resources/preview/exports/desktop.js.gz",
             "Resources/preview/src/rates.json", "Resources/preview/usage_stream.py",
-            "Resources/preview/public/monitor.png", "Resources/preview/public/dragon.png",
-            "Resources/preview/public/lens-frame.webp", "Resources/preview/public/lens-expressions.webp",
-            "Resources/preview/public/detective.png", "Resources/detective.icns", "Resources/ThirdPartyNotices.txt")
+            *("Resources/preview/public/" + name for name in ARTWORK_FILES),
+            "Resources/detective.icns", "Resources/ThirdPartyNotices.txt")
 
 
 def check_contents(app):
@@ -34,7 +34,7 @@ def check_contents(app):
             raise FileNotFoundError(path)
     for path in contents.rglob("*"):
         if (path.suffix.lower() in {".exe", ".dll", ".sqlite", ".sqlite3", ".jsonl", ".ps1", ".db"}
-                or path.name in {"sync", "monitor-settings.json", "auth.json", "update-channel.txt",
+                or path.name in {"sync", "monitor-settings.json", "monitor-alerts.json", "auth.json", "update-channel.txt",
                                  "activity-id.txt", "device-sync.key", "device-sync-id.key"}):
             raise ValueError(f"Mac 应用中包含不应分发的文件 {path.name}")
     page = contents / "Resources/preview/exports/desktop.html"
@@ -42,8 +42,7 @@ def check_contents(app):
     module = page.with_name("desktop.js.gz").read_bytes()
     script = gzip.decompress(module)
     if (b'src="./desktop.js"' not in html or len(html) + len(module) > 500_000
-            or any(name not in script for name in (b"codexDetective", b"monitor.png", b"dragon.png",
-                                                   b"detective.png", b"lens-frame.webp", b"lens-expressions.webp"))):
+            or any(name.encode() not in script for name in ("codexDetective", *ARTWORK_FILES))):
         raise ValueError("请重新构建 Mac 桌面界面和独立图集")
 
 

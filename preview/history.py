@@ -330,6 +330,7 @@ class History:
         self.owners = {}
         self.labels = {}
         self.meters = MeterHistory()
+        self.quota_check = None
         self.profiles = {}
         self.accounts = {}
         self.alerts = []
@@ -341,6 +342,7 @@ class History:
         self.progress = [0,0]
         self.error = False
         self.stop = Event()
+        self.wake = Event()
         self.worker = Thread(target=self.run, daemon=True, name="codex-history")
 
     def prepare_storage(self):
@@ -358,8 +360,9 @@ class History:
             try:
                 with self.reuse_queries():
                     while not self.stop.is_set():
+                        self.wake.clear()
                         self.sync(time.time())
-                        self.stop.wait(2)
+                        self.wake.wait(2)
             except (OSError,sqlite3.Error,ValueError,TypeError,KeyError) as exc:
                 self.error = True
                 print("History refresh failed:",type(exc).__name__,flush=True)
@@ -755,12 +758,14 @@ class History:
             for key,device in db.execute("SELECT session,device FROM paired_batches GROUP BY session"):
                 labels.setdefault(key,dict(name="历史会话 "+key[:6],origin="remote-control",device=device,finished=None))
             cycles,report = self.meters.refresh(since,now)
+            if self.quota_check:
+                cycles,report = self.quota_check.apply(self,cycles,report,since,now)
             with db:
                 db.execute("BEGIN IMMEDIATE")
                 version = db.execute("PRAGMA data_version").fetchone()[0]
                 changed_at = self.period_changes(db,since,now,changed_at,skipped,last_seq,incoming,version)
                 totals = self.totals.before(changed_at,since) if self.writer is not None else UsageTotals()
-                refresh_cycles(db,cycles,since,now,changed_at,skipped,totals)
+                refresh_cycles(db,cycles,since,now,changed_at,skipped,totals,self.meters.weekly_before)
                 refresh_days(db,since,now,changed_at,skipped,not self.synced,totals)
             if earlier < since and not self.stop.is_set():
                 backfill(db,self.older_usage(sources,other,sessions,since,files),earlier,since)
@@ -793,6 +798,8 @@ class History:
         self.review = review
         self.writer_version = version
         self.error = False
+        if self.quota_check:
+            self.quota_check.schedule(report,now)
 
     def older_usage(self, sources, other, sessions, since, files):
         for thread,_,raw,updated,provider in sources:
@@ -849,6 +856,8 @@ class History:
         if (view not in VIEWS or kind not in FILTERS or not 1<=page<=2**31 or size not in (10,20,50,100)
                 or (view!="calls" and (key or kind!="all"))):
             raise ValueError("invalid history filter")
+        if "tariff" in params and view != "quota":
+            raise ValueError("tariff is only available for model conversion")
         quota_report = self.report
         legacy = "view" not in params and not key
         convert = view=="quota" or (legacy and params.get("quota")=="1")
@@ -949,7 +958,7 @@ class History:
                 extra["analysis"] = report(db,start,end,local=not paired,summarize=view=="export")
                 grouped = extra["analysis"].pop("total",None)
                 extra["analysis"]["cycles"] = [dict(r) for r in db.execute(
-                    "SELECT * FROM weekly_usage WHERE start<? AND end>? ORDER BY start DESC",(end,start))]
+                    "SELECT * FROM weekly_summary WHERE start<? AND end>? ORDER BY start DESC",(end,start))]
                 extra["alerts"] = self.alerts
             if view=="choices":
                 # The selector needs names, not an aggregate for each session.
@@ -1023,7 +1032,8 @@ class History:
                     if membership is not None:
                         cache.membership = membership
             if convert:
-                extra["quota"] = quota_view(db,quota_report,start,end,now,self.skipped,remote_gap,quota_cache)
+                extra["quota"] = quota_view(db,quota_report,start,end,now,self.skipped,remote_gap,quota_cache,
+                                            tariff=params.get("tariff"))
                 extra["quota"].update(cycle_page(db,page,size))
         page,pages = page_bounds(filtered,page,size) if view=="calls" or view in GROUPED else (1,1)
         return dict(sessions=sessions,total=total,models=models,items=items,filtered=filtered,

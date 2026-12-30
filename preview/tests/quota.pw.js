@@ -31,6 +31,8 @@ async page => {
   await click('周额度周期')
   await page.locator('.weeks tbody tr').first().waitFor()
   if(await page.locator('.weeks tbody tr').count()!==3) throw Error('离线周期记录不全')
+  const remaining=await page.locator('.weeks td[data-label="重置前剩余"]').allTextContents()
+  if(remaining.join('|')!=='—|27.5%|0%')throw Error('离线重置前剩余显示错误')
   if(!await page.locator('.weeks .api-fee').first().innerText().then(s=>s.startsWith('$'))) throw Error('周期费用缺失')
   await click('模型换算')
   const first = page.locator('table.projections tbody tr').first()
@@ -49,7 +51,14 @@ async page => {
   if(await first.locator('[data-label="样本 API 等值"]').innerText()!==samplePrice) throw Error('切换余额改变了样本金额')
   await click('套餐剩余')
   if(await value()!==initial) throw Error('恢复套餐后估值不一致')
+  const prices=page.getByRole('combobox',{name:'样本费率'})
+  await prices.selectOption('history')
+  await page.locator('.rate-batches li').first().waitFor()
+  await prices.selectOption('2026-12-21')
+  if(await first.locator('[data-label="样本 API 等值"]').innerText()!==samplePrice) throw Error('离线费率丢失')
   await page.getByText('换算方法与费率',{exact:true}).click()
+  await page.getByLabel('查看费率版本').selectOption('2026-12-21')
+  if(await page.locator('.rate-list b').count()!==8)throw Error('离线旧价格缺失')
   for (const width of [1440,1200,1024,768,390]) {
     await page.setViewportSize({width,height:844})
     const problem=await page.evaluate(()=>{

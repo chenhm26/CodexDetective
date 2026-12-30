@@ -9,6 +9,9 @@ from urllib.error import HTTPError
 from uuid import uuid4
 
 from codex_speed import Session
+from desktop_update import AuthorizationError, apply, finish_windows, prepare
+from desktop_health import ACTIONS as HEALTH_ACTIONS, DesktopHealth
+from diagnostic_protection import TOPICS
 from details import RecordSnapshot, export_csv
 from desktop_capture import DesktopAliasUnavailable, capture_target, desktop_running, launch_desktop
 from model_audit import MODEL, Reports
@@ -42,6 +45,7 @@ def open_external(url, opener, send):
 
 
 FIELDS = {
+    **HEALTH_ACTIONS,
     **{name: set() for name in COMMANDS},
     "window.resize": {"edge"},
     "window.outline": {"mask"},
@@ -56,11 +60,9 @@ FIELDS = {
     "pin": {"enabled"},
     "compact": {"enabled"},
     "billing.day": {"day"},
+    "quota.refresh": set(),
     "update.check": set(),
-    "update.save": set(),
-    "update.zip": set(),
-    "update.dmg": set(),
-    "update.deb": set(),
+    "update.restart": {"confirm"},
     "capture.start": {"confirm"},
     "capture.cancel": set(),
     "records": {"key"},
@@ -71,7 +73,7 @@ FIELDS = {
 }
 
 
-def parse_request(url, source, payload):
+def parse_request(url, source, payload, *, windows=True):
     """Only accept known commands from this exact top-level document."""
     if source != url or not isinstance(payload, str) or len(payload) > 2048:
         return None
@@ -93,6 +95,18 @@ def parse_request(url, source, payload):
     elif action == "export" and "snapshot" in data:
         fields = fields | {"snapshot"}
     if set(data) != fields | {"id", "action"}:
+        return None
+    if action.startswith("protection.") and data["topic"] not in TOPICS:
+        return None
+    if not windows and data.get("topic") in ("browser", "encoding"):
+        return None
+    if "selection" in data:
+        service = data.get("topic")
+        pattern = "default" if service and service != "mcp" else "[a-f0-9]{32}"
+        if not isinstance(data["selection"], str) or not re.fullmatch(pattern, data["selection"]):
+            return None
+    if action == "disk.open" and (not isinstance(data["location"], str)
+                                  or not re.fullmatch("[a-z]{3,12}|git-[a-f0-9]{16}", data["location"])):
         return None
     if "snapshot" in data:
         token = data["snapshot"]
@@ -290,10 +304,16 @@ class SessionTools:
             raise ActionError("找不到 Codex 命令行程序，请检查安装和启动环境。") from exc
 
 
+def discard_result(future):
+    if not future.cancelled() and future.exception() is None:
+        future.result().discard()
+
+
 class DesktopActions:
     """Receive validated messages, keeping file dialogs on the GUI thread and I/O off it."""
 
-    def __init__(self, server, send, choose_file, set_pin, set_compact=None, *, auto_check=False):
+    def __init__(self, server, send, choose_file, set_pin, set_compact=None, *, auto_check=False,
+                 diagnostics=False, exit_for_update=None):
         self.tools = SessionTools(server)
         self.send = send
         self.choose_file = choose_file
@@ -301,64 +321,152 @@ class DesktopActions:
         self.set_compact = set_compact
         self.worker = ThreadPoolExecutor(max_workers=2, thread_name_prefix="tokki-tools")
         self.capture = CaptureFlow(server.monitor.home, self.worker.submit)
+        self.health = DesktopHealth(server, self.worker.submit, send) if diagnostics else None
         self.job = None
         self.last_phase = None
         self.channel = packaged_channel()
         self.auto_check = auto_check
         self.next_update_check = 0
         self.manual_check = False
-        self.check = self.worker.submit(self.channel.check) if auto_check and self.channel.feed else None
-        self.update_version = None
-        self.pending_update = None
-        self.saved_update = None
-        self.saving = None
-        self.progress = None
+        self.exit_for_update = exit_for_update
+        self.applying = self.preparing = self.staged = None
+        self.update_version = self.pending_update = None
+        self.last_update = {}
+        self.check = None
+        if exit_for_update and finish_windows():
+            self.last_update = {"state":"failed", "error":"上次更新未完成，请检查程序目录的写入权限后重试。"}
+            self.next_update_check = float("inf")
+        elif auto_check and self.channel.feed:
+            self.check = self.worker.submit(self.channel.check)
+            self.last_update = {"state":"checking"}
 
     def set_auto_check(self, enabled):
         if enabled != self.auto_check:
             self.auto_check = enabled
             self.next_update_check = 0
             self.pending_update = None
+            if not enabled and self.preparing and not self.manual_check:
+                self.channel.cancel.set()
+
+    def replay_update(self):
+        if self.last_update:
+            self.send({"update":self.last_update})
+
+    def publish_update(self, **status):
+        self.last_update = status
+        self.send({"update":status})
 
     def poll_updates(self, now):
         # Use the native window's monotonic clock, including when the WebView is hidden.
+        if self.applying:
+            if self.applying.done():
+                self.finish_restart()
+            return
+        if self.staged:
+            return
+        if self.preparing:
+            if self.preparing.done():
+                self.finish_preparation()
+            elif self.last_update.get("progress") != self.channel.progress:
+                self.publish_update(state="preparing", version=self.last_update["version"],
+                                    progress=self.channel.progress)
+            return
         if not self.check:
-            if self.auto_check and self.channel.feed and not self.saving and now >= self.next_update_check:
-                self.pending_update = None
+            if self.auto_check and self.channel.feed and now >= self.next_update_check:
                 self.check = self.worker.submit(self.channel.check)
-                self.send({"update":{"state":"checking"}})
+                self.publish_update(state="checking")
             return
         if not self.check.done():
             return
-        status = self.update_status()
-        self.check = None
+        check, self.check = self.check, None
         self.next_update_check = now + UPDATE_INTERVAL
-        if not self.manual_check:
-            if not self.auto_check:
-                # A request already in flight may finish after the user opts out.
-                status = {}
-            elif self.saved_update and status.get("version") == self.saved_update[0]:
-                status["saved"] = self.saved_update[1]
-        self.update_version = None if status.get("saved") else status.get("version")
-        self.pending_update = None if self.manual_check else self.update_version
-        self.send({"update":status})
+        if not self.manual_check and not self.auto_check:
+            self.publish_update()
+            return
+        try:
+            tag = check.result()
+        except NoPackage:
+            self.publish_update(state="unavailable")
+        except HTTPError as exc:
+            self.publish_update(state="unpublished" if exc.code == 404 else "failed")
+        except (ValueError, OSError, HTTPException, RecursionError):
+            self.publish_update(state="failed")
+        else:
+            if tag:
+                self.channel.progress = 0
+                self.channel.cancel.clear()
+                self.publish_update(state="preparing", version=tag, progress=0)
+                self.preparing = self.worker.submit(prepare, self.channel)
+                return
+            self.publish_update(state="current")
         self.manual_check = False
 
-    def update_status(self):
+    def finish_preparation(self):
+        future, self.preparing = self.preparing, None
+        manual, self.manual_check = self.manual_check, False
+        if not manual and not self.auto_check:
+            discard_result(future)
+            self.publish_update()
+            return
         try:
-            tag = self.check.result()
+            self.staged = future.result()
         except NoPackage:
-            return {"state":"unavailable"}
-        except HTTPError as exc:
-            return {"state":"unpublished" if exc.code == 404 else "failed"}
-        except (ValueError, OSError, HTTPException, RecursionError):
-            return {"state":"failed"}
-        if not tag:
-            return {"state":"current"}
-        return {"state":"available", "version":tag, "actions":list(self.channel.assets)}
+            self.publish_update(state="unavailable")
+        except PermissionError:
+            self.publish_update(state="failed", error="无法写入程序目录，请检查权限后重试。")
+        except Exception:
+            self.publish_update(state="failed", error="更新下载或校验失败，当前版本仍可使用。")
+        else:
+            self.update_version = self.staged.version
+            self.pending_update = None if manual else self.update_version
+            self.publish_update(state="ready", version=self.update_version)
+
+    def finish_restart(self):
+        future, self.applying = self.applying, None
+        try:
+            future.result()
+        except AuthorizationError:
+            self.publish_update(state="ready", version=self.update_version, error="未获得系统授权，可再次确认重启。")
+        except Exception:
+            self.worker.submit(self.staged.discard)
+            self.staged = self.update_version = None
+            self.publish_update(state="failed", error="更新未完成，请检查磁盘空间和程序目录权限后重试。")
+        else:
+            self.staged = None
+            self.tools.server.restart_after_update = True
+            self.exit_for_update()
+
+    def request_update(self, data):
+        rid = data["id"]
+        if data["action"] == "update.restart":
+            if data.get("confirm") is not True or not self.staged or not self.exit_for_update:
+                self.send({"id":rid, "error":"更新尚未就绪，请稍后再试。"})
+                return
+            self.pending_update = None
+            self.applying = self.worker.submit(apply, self.staged)
+            self.publish_update(state="applying", version=self.update_version)
+        elif not self.channel.feed:
+            self.send({"id":rid, "error":"无法读取更新地址，请检查应用是否完整。"})
+            return
+        elif self.preparing or self.staged:
+            self.replay_update()
+        else:
+            if not self.check:
+                self.check = self.worker.submit(self.channel.check)
+            self.manual_check = True
+            self.publish_update(state="checking")
+        self.send({"id":rid, "result":None})
 
     def request(self, data):
         action, rid = data["action"], data["id"]
+        if action=="quota.refresh":
+            check = self.tools.server.history.quota_check
+            if check:
+                check.request()
+                self.send({"id":rid,"result":check.view()})
+            else:
+                self.send({"id":rid,"error":"当前窗口未启用额度核对。"})
+            return
         if action == "peaks.control":
             board = self.tools.server.leaderboard
             if board:
@@ -376,7 +484,7 @@ class DesktopActions:
                 self.capture.cancel()
             self.send({"id":rid, "result":self.capture.phase})
             return
-        if self.job or self.saving:
+        if self.job or self.applying:
             self.send({"id":rid, "error":"上一项操作尚未完成，请稍后再试。"})
             return
         if action == "records.close":
@@ -392,41 +500,19 @@ class DesktopActions:
             else:
                 self.send({"id":rid, "result":page})
             return
-        if action.startswith("window.rules."):
+        if action in HEALTH_ACTIONS:
+            if not self.health:
+                self.send({"id":rid, "error":"当前窗口不支持本机诊断。"})
+                return
+            job = self.worker.submit(self.health.request, data)
+        elif action.startswith("window.rules."):
             from browser_rules import browser_rules
             job = self.worker.submit(browser_rules, self.tools.server.monitor.home,
                                      action.removeprefix("window.rules."), data.get("revision"))
         elif action=="billing.day":
             job = self.worker.submit(self.tools.server.history.set_billing_day,data["day"])
-        elif action == "update.check":
-            if not self.channel.feed:
-                self.send({"id":rid, "error":"更新地址不可用，请重新安装或完整解压应用。"})
-                return
-            if not self.check:
-                self.check = self.worker.submit(self.channel.check)
-            self.manual_check = True
-            self.pending_update = None
-            self.send({"update":{"state":"checking"}})
-            self.send({"id":rid, "result":None})
-            return
-        elif action in ("update.save", "update.zip", "update.dmg", "update.deb"):
-            if self.check or action not in self.channel.assets:
-                self.send({"id":rid,"error":"没有可用的新版本。"})
-                return
-            # A native save dialog may pump the window timer before it returns.
-            self.pending_update = None
-            self.saving = action
-            try:
-                path = self.choose_file(action)
-                if not path:
-                    self.send({"id":rid,"result":None})
-                    return
-                self.progress = None
-                self.channel.progress = 0
-                self.job = rid, self.worker.submit(self.channel.save, path, action)
-            finally:
-                if not self.job:
-                    self.saving = None
+        elif action in ("update.check", "update.restart"):
+            self.request_update(data)
             return
         elif action in ("import", "export"):
             if action == "export":
@@ -456,9 +542,8 @@ class DesktopActions:
     def tick(self, now):
         self.capture.tick(now, self.tools.server.monitor.reports.active)
         self.poll_updates(now)
-        if self.saving and self.job and self.progress != self.channel.progress:
-            self.progress = self.channel.progress
-            self.send({"updateProgress":self.progress})
+        if self.health:
+            self.health.tick(now)
         if self.last_phase != self.capture.phase:
             self.last_phase = self.capture.phase
             self.send({"phase":self.last_phase})
@@ -466,17 +551,6 @@ class DesktopActions:
             return
         rid, job = self.job
         self.job = None
-        if self.saving:
-            action, self.saving = self.saving, None
-            try:
-                version = job.result()
-            except (OSError, ValueError, HTTPException):
-                self.send({"id":rid,"error":"更新下载或校验失败，原文件未变更。"})
-            else:
-                self.saved_update = version, action
-                self.update_version = None
-                self.send({"id":rid,"result":version})
-            return
         try:
             result = job.result()
         except subprocess.TimeoutExpired:
@@ -494,4 +568,11 @@ class DesktopActions:
 
     def close(self):
         self.capture.cancel()
+        self.channel.cancel.set()
+        if self.preparing:
+            self.preparing.add_done_callback(discard_result)
+            self.preparing = None
+        if self.staged and not self.applying:
+            self.staged.discard()
+            self.staged = None
         self.worker.shutdown(wait=False, cancel_futures=True)

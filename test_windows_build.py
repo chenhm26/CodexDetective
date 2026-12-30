@@ -10,7 +10,8 @@ class PackageTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             private = Path(folder) / "_internal"
             private.mkdir()
-            for name in ("activity-id.txt", "device-sync.key", "device-sync-id.key"):
+            for name in ("activity-id.txt", "device-sync.key", "device-sync-id.key",
+                         "monitor-settings.json", "monitor-alerts.json"):
                 with self.subTest(name=name):
                     path = private / name
                     path.touch()
@@ -136,7 +137,7 @@ class PackageTests(unittest.TestCase):
             preview = Path(folder) / "_internal" / "preview"
             (preview / "exports").mkdir(parents=True)
             (preview / "public").mkdir()
-            artwork = ("monitor.png", "dragon.png", "detective.png", "lens-frame.webp", "lens-expressions.webp")
+            from preview.artwork import ARTWORK_FILES as artwork
             (preview / "exports/desktop.html").write_text(" ".join(artwork), encoding="utf-8")
             for name in artwork:
                 (preview / "public" / name).touch()
@@ -144,6 +145,10 @@ class PackageTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, r"lens-frame\.webp"):
                 verify(Path(folder))
             (preview / "public/lens-frame.webp").touch()
+            (preview / "public/cloud-heads.webp").unlink()
+            with self.assertRaisesRegex(ValueError, r"cloud-heads\.webp"):
+                verify(Path(folder))
+            (preview / "public/cloud-heads.webp").touch()
             with self.assertRaisesRegex(FileNotFoundError, r"rates\.json"):
                 verify(Path(folder))
             launch.assert_not_called()
@@ -158,10 +163,14 @@ class PackageTests(unittest.TestCase):
             self.assertEqual(tls_files(path),[(pem,".")])
 
     def test_desktop_package_has_lightweight_entry_and_png_assets(self):
+        from preview.artwork import ARTWORK_FILES
         root = Path(__file__).resolve().parent
+        for asset in ("monitor.png", "dragon.png", "detective.png", "week-sun.webp", "cloud-base.webp"):
+            self.assertIn(asset, ARTWORK_FILES)
+            self.assertTrue((root / "preview/public" / asset).is_file())
         for name in ("windows/build.py","windows/verify.py"):
             data=(root/name).read_text("utf-8")
-            for asset in ("desktop.html","monitor.png","dragon.png","detective.png"):
+            for asset in ("desktop.html","for name in ARTWORK_FILES"):
                 self.assertIn(asset,data,name)
             self.assertNotIn("白发龙娘-调速预览.html",data)
 

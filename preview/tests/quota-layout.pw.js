@@ -22,11 +22,24 @@ async page=>{
   const week={...meter,reset:now+574170,start:now-30630,end:now-30,delta:51,total:totals.count,sample}
   const report={plan:meter.plan,at:meter.at,windows:[week],balance:27642.74}
   const monthly={current,days:[{...totals,day:current.last}],items:[current,past],filtered:2,anchor:20}
-  const weekly={items:[{...totals,start:week.start,end:week.reset,reset:week.reset,usageDays:3}],filtered:1}
-  const projection={total:totals,quota:{period:sample,report}}
+  const previous=week.start-2*86400
+  const weekly={items:[
+    {...totals,start:week.start,end:week.reset,reset:week.reset,usageDays:3},
+    {...totals,start:previous,end:week.start,reset:previous+604800,usageDays:2,early:true,
+      remainingAtReset:26.6,remainingReportedAt:week.start-120},
+    {...totals,start:previous-604800,end:previous,reset:previous,usageDays:7,
+      remainingAtReset:0,remainingReportedAt:previous-60},
+    {...totals,start:previous-1209600,end:previous-604800,reset:previous-604800,usageDays:4}
+  ],filtered:4}
+  const groups=['2026-12-21','2026-12-27',null].map((edition,i)=>({...sample[0],edition,floor:0,long:0,
+    count:i?1:totals.count-2,inputs:i?10000:totals.inputs-20000,cached:i?0:totals.cached,output:i?10:totals.tokens-20}))
+  const projection={total:totals,quota:{period:groups,report,tariff:'2026-12-27'}}
+  let requestedTariff
   await page.route('**/sessions/*',route=>route.fulfill({json:sessions}))
   await page.route('**/history?*',route=>{
-    const view=new URL(route.request().url()).searchParams.get('view')
+    const params=new URL(route.request().url()).searchParams
+    const view=params.get('view')
+    if(view==='quota')requestedTariff=params.get('tariff')
     const data={months:monthly,weeks:weekly,quota:projection}[view]
     return route.fulfill({json:{ready:true,now,synced:now,report,...data}})
   })
@@ -79,12 +92,46 @@ async page=>{
   if(await slider.getAttribute('aria-valuetext')!=='2027-01-19 · 暂无记录')problems.push('空白日期缺少读数')
   await button('周额度周期').click()
   await page.locator('.current-week').waitFor()
+  const remainingCells=page.locator('.weeks td[data-label="重置前剩余"]')
+  async function checkReset(){
+    if((await remainingCells.allTextContents()).join('|')!=='—|26.6%|0%|—')throw Error('重置前剩余数值错误')
+    if(!(await remainingCells.nth(1).getAttribute('title'))?.includes('回报'))throw Error('缺少末次回报时间')
+  }
+  await checkReset()
   for(const width of [1200,1280,1364,1440,1024,390])await check('周总量',width)
   await button('按使用日平均').click()
-  for(const width of [1200,1364,1440,1121,768,320])await check('日均',width)
+  await checkReset()
+  for(const colorScheme of ['light','dark']){
+    await page.emulateMedia({colorScheme})
+    for(const width of [1200,1364,1440,1121,768,320])await check('日均 '+colorScheme,width)
+  }
   await button('模型换算').click()
   await page.locator('.projections').waitFor()
-  for(const width of [1200,1364,1440,960,390])await check('换算',width)
+  if(requestedTariff!==projection.quota.tariff)throw Error('未请求同版费率')
+  const prices=page.getByRole('combobox',{name:'样本费率'})
+  const bill=page.locator('.usage-profile b').last()
+  const original=await bill.innerText()
+  const remaining=page.locator('.projections .expected').first()
+  const batches=await remaining.innerText()
+  if(!original.startsWith('$')||batches==='—')throw Error('缺少当前估算')
+  await prices.selectOption('history')
+  if(await bill.innerText()!=='—'||await remaining.innerText()!==batches)throw Error('缺价时样本与预测混淆')
+  if(await page.locator('.rate-batches li').count()!==3)throw Error('历史费率未分段')
+  await page.getByText('缺少历史费率',{exact:true}).waitFor()
+  for(const width of [1200,1364,1440,960,390,320])await check('换算',width)
+  await prices.selectOption('2026-12-21')
+  if(await bill.innerText()!==original)throw Error('指定费率未生效')
+  await page.locator('.quota-method summary').press('Enter')
+  await page.getByLabel('查看费率版本').selectOption('2026-12-21')
+  await page.getByText(/2026-12-21 15:57:45/).waitFor()
+  await page.getByRole('combobox',{name:'统计时段'}).selectOption('1')
+  await page.locator('.projections').waitFor()
+  if(await prices.inputValue()!=='2026-12-21')throw Error('切换时段丢失费率')
+  projection.quota.tariff='mismatch'
+  await page.getByRole('combobox',{name:'统计时段'}).selectOption('24')
+  await page.getByText(/费率版本不一致/).waitFor()
+  if(await page.locator('.projections').count()||!await prices.isDisabled())throw Error('版本不一致仍换算')
+  projection.quota.tariff='2026-12-27'
   await page.emulateMedia({colorScheme:'light'})
   await page.setViewportSize({width:1200,height:665})
   for(const [plan,name] of [['pro_200','Pro 200 套餐'],['business','Business 套餐'],[null,'套餐未知']]){

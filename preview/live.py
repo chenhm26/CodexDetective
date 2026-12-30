@@ -19,17 +19,19 @@ from urllib.parse import parse_qsl
 from uuid import uuid4
 
 HERE = Path(__file__).resolve().parent
-ARTWORK = {"/"+name: HERE/"public"/name for name in (
-    "monitor.png", "dragon.png", "detective.png", "lens-frame.webp", "lens-expressions.webp")}
 if __name__ == "__main__":
     sys.path.insert(0, str(HERE.parent))
 
 from codex_speed import Monitor, codex_home
+from preview.artwork import ARTWORK_FILES
 from preview.history import History, audit, digest, name_for
+from preview.quota import WEEK_MINUTES
 from preview.remote_live import RemoteLive
 from model_audit import MODEL, Call, Reports
 from peak_records import ModelWindow, reading
 from pricing import NANO, batch_usd
+
+ARTWORK = {"/"+name: HERE/"public"/name for name in ARTWORK_FILES}
 
 
 @dataclass(slots=True)
@@ -156,6 +158,13 @@ def row(session, reports, now, pending=False, full=None, cache=None, model_count
             and full.latest.at == session.latest.at and full.latest.response == session.latest.response
             and full.turn_output == session.total):
         turn = full
+    # An anonymous compaction before the first counter only has context in the full
+    # replay. Later events can share the last counter, so require the same file snapshot.
+    compression = session
+    if (full and not session.finished and session.version is not None
+            and full.thread == session.thread and full.turn == session.turn
+            and full.path == session.path and full.version == session.version and full.offset == session.offset):
+        compression = full
     latest = calls[-1] if session.latest else {
         "requested": "—", "reported": "待回报", "status": "待回报",
         "at": None, "batch": None, "source": "",
@@ -174,6 +183,7 @@ def row(session, reports, now, pending=False, full=None, cache=None, model_count
         "project": session.project,
         "outcome": session.outcome,
         "startedAt": session.started_at,
+        "compaction": compression.compaction_status(now),
         "lastOutput": session.last_output,
         "endedAt": session.completions.get(session.turn) if session.finished else None,
         "activity": "approval" if "approval" in session.activities.values() else
@@ -189,6 +199,10 @@ def snapshot(monitor, now, errors, report=None, pending=False, replay=None, cach
         active = [w for w in report["windows"] if w["reset"] > now]
         meters = [dict(plan=report["plan"], at=report["at"], minutes=w["minutes"], used=w["used"],
                        identified=report.get("identified",False), since=report.get("since")) for w in active]
+        if "weekConfirmedAt" in report:
+            for item in meters:
+                if item["minutes"] == WEEK_MINUTES:
+                    item["weekConfirmedAt"] = report["weekConfirmedAt"]
         w = max(active,key=lambda item:item["used"],default=None)
         if w:
             meter = dict(plan=report["plan"],at=report["at"],minutes=w["minutes"],used=w["used"])
@@ -405,7 +419,9 @@ class LiveServer(ThreadingHTTPServer):
             if self.history:
                 view["alerts"] = self.history.alerts if not self.history.error else []
             if self.resets:
-                view["resets"] = self.resets.view(now)
+                view["resets"] = self.resets.for_account(now,report)
+                if self.history.quota_check:
+                    view["quotaCheck"] = self.history.quota_check.view()
                 if getattr(self.resets,"sync",None):
                     view["resets"] = dict(view["resets"],deviceSync=self.resets.sync.status(now))
             view["revision"] = uuid4().hex

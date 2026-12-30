@@ -12,6 +12,11 @@ from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
+if __name__ == "__main__" and sys.argv[1:] in (["--detective-browser"], ["--detective-compact"]):
+    from diagnostic_hook import main as run_hook
+    sys.exit(run_hook(sys.argv[1].removeprefix("--detective-")))
+
+from account_quota import QuotaCheck
 from codex_speed import Monitor, codex_home
 from desktop_capture import capture_directory
 from leaderboard import Leaderboard
@@ -62,7 +67,7 @@ class Instance:
 
 
 @contextmanager
-def desktop_server(home, page=PAGE, *, sync_root=None, preload=False, watch_resets=False):
+def desktop_server(home, page=PAGE, *, sync_root=None, preload=False, watch_resets=False, watch_quota=False):
     html = page.read_bytes()
     tag = b'<div id="root"'
     if html.count(tag) != 1:
@@ -87,6 +92,9 @@ def desktop_server(home, page=PAGE, *, sync_root=None, preload=False, watch_rese
                 from device_sync import DeviceSync
                 profile = capture_directory(home)
                 server.resets = ResetFeed(server.preferences,DeviceSync(profile,history))
+                if watch_quota:
+                    history.quota_check = QuotaCheck(home,server.resets,history.stop,history.wake)
+                    history.quota_check.request()
                 server.peaks = PeakRecords(profile)
                 best = server.peaks.view()
                 single = server.peaks.singles.observe([], 0)["single"]
@@ -104,6 +112,9 @@ def desktop_server(home, page=PAGE, *, sync_root=None, preload=False, watch_rese
             yield server
         finally:
             history.stop.set()
+            history.wake.set()
+            if history.quota_check:
+                history.quota_check.close()
             if server.leaderboard:
                 server.leaderboard.stop.set()
                 server.leaderboard.wake.set()
@@ -134,11 +145,19 @@ def run(home, check=False):
         else:
             from macos.window import show
         profile = capture_directory(home)
+        restart = False
         with instance(profile) as primary:
             if primary:
                 with desktop_server(home, sync_root=None if check else profile / "sync",
-                                    preload=not check, watch_resets=not check) as server:
+                                    preload=not check, watch_resets=not check, watch_quota=not check) as server:
+                    server.restart_after_update = False
                     show(TITLE, profile, server, check)
+                    restart = server.restart_after_update
+        if restart and not check:
+            # Release the instance lock and stop the old monitor before reopening.
+            from desktop_update import fresh_environment
+            program = sys.executable if sys.platform == "darwin" else "/usr/bin/codex-detective"
+            os.execve(program, [program], fresh_environment())
         return
     with Instance(home, "main") as instance:
         if not instance.primary:
@@ -146,7 +165,7 @@ def run(home, check=False):
         from desktop_window import show
         root = Path(sys.executable).parent if getattr(sys,"frozen",False) else BASE
         with desktop_server(home,sync_root=None if check else root/"sync",
-                            preload=not check,watch_resets=not check) as server:
+                            preload=not check,watch_resets=not check,watch_quota=not check) as server:
             url = f"http://127.0.0.1:{server.server_port}/"
             show(url, TITLE, ICON, capture_directory(home), instance, server, check)
 

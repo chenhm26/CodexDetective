@@ -17,8 +17,16 @@ from gi.repository import GLib, Gtk, Notify, WebKit2 as WebKit
 
 from desktop_actions import DesktopActions, allowed_external
 from linux.host import message
-from monitor_settings import NOTICES, SMALL_MINIMUM, SMALL_SIZE, allowed_notice, notice_title
-from updates import linux_package
+from monitor_settings import MINI_LAYOUTS, NOTICES, allowed_notice, notice_title
+from window_frame import fit_window_position
+
+
+def size_mini(win, style, position):
+    size, minimum = MINI_LAYOUTS[style]
+    win.set_size_request(*minimum)
+    win.resize(*size)
+    if position is not None:
+        restore_position(win, position, size)
 
 
 def show_error(title, exc):
@@ -46,6 +54,14 @@ def bridge_script(url, token):
                                  WebKit.UserScriptInjectionTime.START, None, None)
 
 
+def restore_position(win, position, size):
+    # Window managers without global coordinates may ignore move requests.
+    x, y = position
+    monitor = win.get_display().get_monitor_at_point(x + size[0] // 2, y + size[1] // 2)
+    area = monitor.get_workarea()
+    win.move(*fit_window_position(position, size, (area.x, area.y, area.width, area.height)))
+
+
 class Window:
     def __init__(self, title, profile, server, check):
         self.server = server
@@ -60,6 +76,7 @@ class Window:
         self.downloads = {}
         self.notices = {}
         self.normal = self.error = None
+        self.mini_position = None
         self.pinned = self.loaded = self.testing = False
         self.deadline = time.monotonic() + 40
 
@@ -88,7 +105,8 @@ class Window:
         overlay.add_overlay(self.opening)
         self.win.add(overlay)
         self.tools = DesktopActions(server, self.send, self.choose, self.pin, self.compact,
-                                    auto_check=not check and self.prefs.auto_check)
+                                    diagnostics=not check, auto_check=not check and self.prefs.auto_check,
+                                    exit_for_update=None if check else self.stop)
 
     def decide(self, view, decision, kind):
         if kind == WebKit.PolicyDecisionType.RESPONSE:
@@ -129,6 +147,7 @@ class Window:
     def load_changed(self, view, event):
         if event == WebKit.LoadEvent.FINISHED and view.get_uri() == self.url:
             self.loaded = True
+            self.tools.replay_update()
             self.opening.hide()
             self.compact(False)
 
@@ -146,19 +165,19 @@ class Window:
 
     def compact(self, enabled):
         if enabled and self.normal is None:
-            self.normal = self.win.get_size(), self.win.is_maximized(), self.pinned
+            self.normal = self.win.get_size(), self.win.get_position(), self.win.is_maximized(), self.pinned
             self.win.unmaximize()
-            small = self.prefs.mini_settings["miniSize"] == "small"
-            self.win.set_size_request(*(SMALL_MINIMUM if small else (308, 160)))
-            self.win.resize(*(SMALL_SIZE if small else (368, 192)))
+            size_mini(self.win, self.prefs.mini_settings["miniSize"], self.mini_position)
             self.win.props.opacity = self.prefs.mini_opacity
             self.pin(self.prefs.mini_settings["miniPinned"])
         elif not enabled and self.normal is not None:
-            size, maximized, pinned = self.normal
+            self.mini_position = self.win.get_position()
+            size, position, maximized, pinned = self.normal
             self.normal = None
             self.win.props.opacity = 1.0
             self.win.set_size_request(320, 320)
             self.win.resize(*size)
+            restore_position(self.win, position, size)
             if maximized:
                 self.win.maximize()
             self.pin(pinned)
@@ -168,9 +187,7 @@ class Window:
         if importing:
             title, patterns = "选择本地回包文件", ("json", "jsonl", "sse", "txt")
         else:
-            if action == "update.deb":
-                title, name = "保存 Linux 安装包", linux_package(self.tools.channel.release)
-            elif name:
+            if name:
                 title = "导出脱敏报表"
             else:
                 title, name = "导出请求明细", time.strftime("CodexDetective-%Y%m%d-%H%M%S.csv")
@@ -249,8 +266,11 @@ class Window:
                 self.send({"deviceSync":self.server.resets.sync.control(data["op"],data["code"])})
             return
         if action == "preferences":
+            style = self.prefs.mini_settings["miniSize"]
             self.prefs.save(data["value"])
             if self.normal is not None:
+                if style != self.prefs.mini_settings["miniSize"]:
+                    size_mini(self.win, self.prefs.mini_settings["miniSize"], self.win.get_position())
                 self.pin(self.prefs.mini_settings["miniPinned"])
             self.tools.set_auto_check(not self.check and self.prefs.auto_check)
             self.server.page = self.prefs.embed(self.template)

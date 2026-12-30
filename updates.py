@@ -1,4 +1,4 @@
-"""Read public release metadata and verify a user-selected desktop download."""
+"""Read public release metadata and verify desktop updates."""
 
 import hashlib
 import json
@@ -9,10 +9,11 @@ import tempfile
 import time
 import zlib
 from pathlib import Path
+from threading import Event
 from urllib.parse import urljoin, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-VERSION = "0.2.31"
+VERSION = "0.2.35"
 REPOSITORY = "chenhm26/CodexDetective"
 GITHUB_LATEST = f"https://api.github.com/repos/{REPOSITORY}/releases/latest"
 INSTALLER = "CodexDetective-Setup-x64.exe"
@@ -115,6 +116,7 @@ class UpdateChannel:
         self.platform = platform or sys.platform
         self.release = None
         self.assets = {}
+        self.cancel = Event()
         self.progress = 0
 
     def check(self):
@@ -149,6 +151,8 @@ class UpdateChannel:
         return tag
 
     def download(self, asset, output):
+        if self.cancel.is_set():
+            raise InterruptedError("update cancelled")
         digest = hashlib.sha256()
         if self.feed == GITHUB_LATEST:
             expected = asset["size"]
@@ -156,6 +160,8 @@ class UpdateChannel:
             deadline = time.monotonic() + 300
             with build_opener(AssetRedirect).open(asset["url"], timeout=20) as response:
                 while chunk := response.read(128 * 1024):
+                    if self.cancel.is_set():
+                        raise InterruptedError("update cancelled")
                     if time.monotonic() > deadline:
                         raise TimeoutError("update download timed out")
                     received += len(chunk)
@@ -170,6 +176,8 @@ class UpdateChannel:
             data = fetch(asset["url"], MAX_PACKAGE)
             output.write(data)
             digest.update(data)
+        if self.cancel.is_set():
+            raise InterruptedError("update cancelled")
         if digest.hexdigest() != asset["sha256"]:
             raise ValueError("package verification failed")
 

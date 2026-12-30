@@ -26,6 +26,8 @@ export function lensCue(previous,tier,record,paused){
 // Each hand-drawn pose has a hold time in ms, a sprite column and a distance
 // from the top of the glass in hundredths of the lens width.
 const gestures={
+  // A single slow stretch as the sun rises. Reuse the reserved tier-4 poses.
+  week:{row:4,steps:[[230,3,8],[180,0,5],[180,1,2],[730,2,1],[190,1,2],[150,0,5],[180,3,7]]},
   1:{row:1,steps:[[110,0,7],[140,1,4],[180,2,2],[160,3,3],[200,2,2],[150,1,4],[100,0,7]]},
   2:{row:2,steps:[[110,0,8],[90,1,5],[210,2,1],[100,1,4],[130,3,7],[110,1,4],[180,2,2],[120,0,7]]},
   3:{row:3,steps:[[90,0,7],[100,1,4],[140,2,1],[120,3,3],[120,0,5],
@@ -36,7 +38,7 @@ const gestures={
     [90,0,5],[110,1,1],[330,2,0],[130,1,2],[110,0,5],[130,3,9]]},
 }
 
-export function gestureFrames(cue){
+export function gestureFrames(cue,elapsed=0){
   const {row,steps}=gestures[cue]
   let at=0
   const frames=steps.map(([hold,col,top])=>{
@@ -44,7 +46,10 @@ export function gestureFrames(cue){
     at+=hold
     return frame
   })
-  return [...frames,{at,pose:null}]
+  frames.push({at,pose:null})
+  if(elapsed<=0) return frames
+  return frames.filter((frame,i)=>!frames[i+1]||frames[i+1].at>elapsed)
+    .map(({at,pose})=>({at:Math.max(0,at-elapsed),pose}))
 }
 
 // Compare with the persisted best for this exact scope, never a different task's best.

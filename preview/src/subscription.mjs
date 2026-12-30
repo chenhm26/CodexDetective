@@ -1,9 +1,22 @@
 import { dayLabel } from './history.mjs'
-import { count } from './sessions.mjs'
+import { clock, count } from './sessions.mjs'
 import { costs, demoQuota } from './quota.mjs'
 
 // Use local civil dates throughout, including on daylight saving transitions.
 const noon=day=>new Date(day+'T12:00:00')
+
+export function quotaCheckText({state,checked},format=clock) {
+  if(state==='checking') return '正在核对额度…'
+  const reason={
+    unavailable:'未找到本机 Codex',
+    failed:'核对失败，请检查登录和网络',
+    account:'无法确认是同一账号，沿用会话回报',
+    delayed:'已忽略旧回报',
+    disconnected:'暂时无法连接侦探姬'
+  }[state]
+  const last=checked?'上次核对 '+format(checked):null
+  return [reason,last].filter(Boolean).join(' · ')||'等待核对额度'
+}
 
 export function lastDay(end) {
   const date=noon(end)

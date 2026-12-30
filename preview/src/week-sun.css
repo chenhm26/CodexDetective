@@ -1,0 +1,106 @@
+/* A short sunrise belongs to one confirmed week. It never accepts input. */
+.week-sun {
+  display:flex; align-items:center; justify-content:center; gap:9px;
+  pointer-events:none; user-select:none; color:#683413; white-space:nowrap;
+  line-height:1.2; font-size:17px; font-weight:700;
+}
+:root.dark .week-sun { color:#ffe29f; }
+.week-slot { container:week-slot / inline-size; position:relative; flex:1; align-self:stretch; min-width:0; }
+.week-slot .week-sun { position:absolute; inset:0; }
+.week-title { display:block; }
+.week-art { display:block; position:relative; width:88px; aspect-ratio:1.55; flex:none; }
+.week-sky { position:absolute; inset:0 0 14%; overflow:hidden; }
+.week-rise { position:absolute; width:77%; top:0; left:11.5%; }
+.week-rise img { display:block; width:100%; height:auto; }
+.week-disk { clip-path:circle(34% at 49% 64.5%); }
+.week-ray { position:absolute; inset:0; }
+.week-bank { position:absolute; left:0; bottom:0; width:100%; height:auto; }
+.week-art svg.week-star {
+  position:absolute; left:0; top:27%; width:13%; height:26%;
+  color:#d98528; stroke-width:1.6; fill:#ffeb9b;
+}
+.week-art .week-star.right { left:auto; right:1%; top:14%; width:15%; }
+@media (prefers-reduced-motion:no-preference) {
+  main:not([data-still]) .week-sun {
+    .week-art { animation:week-light var(--week-time) var(--week-delay) ease-out both; }
+    .week-rise { animation:week-rise var(--week-time) var(--week-delay) ease-in-out both; }
+    .week-ray { animation:week-rays .26s calc(var(--week-delay) + var(--lag)) ease-out both; }
+    .week-star { animation:week-glint 2.14s calc(var(--week-delay) + 550ms) ease-in-out both; }
+    .week-star.right { animation-delay:calc(var(--week-delay) + 980ms); }
+    .week-title { animation:week-word var(--week-time) var(--week-delay) ease-out both; }
+  }
+  .week-sun[data-paused],.week-sun[data-paused] * { animation-play-state:paused!important; }
+}
+@keyframes week-light {
+  0%,100% { opacity:0; }
+  5%,92% { opacity:1; }
+}
+@keyframes week-rise {
+  0%,100% { transform:translateY(75%); }
+  23% { transform:translateY(-1%); }
+  30%,84% { transform:none; }
+}
+@keyframes week-rays {
+  from { opacity:0; }
+  to { opacity:1; }
+}
+@keyframes week-glint {
+  0%,100% { opacity:0; transform:scale(.15) rotate(-35deg); }
+  25%,70% { opacity:1; transform:none; }
+  50% { opacity:.42; transform:scale(.45) rotate(40deg); }
+}
+@keyframes week-word {
+  0%,100% { opacity:0; }
+  0% { transform:translateY(.08em); }
+  12%,88% { opacity:1; transform:none; }
+}
+
+/* Keep the header's existing controls in place even when there is no spare title space. */
+@container week-slot (width < 210px) {
+  .week-slot .week-sun {
+    position:fixed; inset:62px auto auto 50%; transform:translateX(-50%); z-index:12;
+    background:var(--surface); border-radius:15px; padding:5px 15px; box-shadow:0 3px 18px #281e4a30;
+    font-size:14px;
+  }
+  .week-slot .week-art { width:60px; }
+}
+dialog.toolbox>.week-sun,main.mini>.week-sun {
+  position:fixed; z-index:12; left:50%; top:10px; transform:translateX(-50%);
+  padding:5px 14px; border-radius:15px; color:var(--ink); font-size:15px;
+  background:var(--surface); box-shadow:0 3px 18px #281e4a30,0 0 0 1px #8471af40;
+}
+main.mini>.week-sun { position:absolute; top:auto; bottom:6px; font-size:12px; padding:3px 10px; gap:4px; }
+main.mini>.week-sun .week-art { width:45px; }
+@media (min-width:1120px) {
+  dialog.toolbox>.week-sun { left:auto; right:16px; transform:none; }
+}
+
+/* Inside the dial, the illustration takes the mascot's place for one beat.
+   The speed, meter, pin and unread count stay where they are. */
+.mini-dial:has(.week-sun) .stage { visibility:hidden; }
+.mini-dial .week-sun {
+  position:absolute; inset:0; flex-direction:column; gap:0; container-type:inline-size;
+}
+.mini-dial .week-art { width:80%; }
+.mini-dial .week-title { font-size:min(11.4cqw,16px); margin-bottom:8%; }
+@container mini (width < 288px) or (height < 148px) {
+  .mini-dial .week-sun { container-type:normal; }
+  .mini-dial .week-art { width:73%; margin-bottom:14%; }
+  .mini-dial .week-title {
+    position:absolute; right:-3px; bottom:-3px; margin:0;
+    padding:1px 3px; font-size:11px; border-radius:6px; background:var(--surface);
+  }
+}
+
+/* Stay inside the lens. No new painted pixels outside the desktop mask. */
+.lens-art[data-week] .lens-meter { --beam:#ffe090; --glow:#ffae52; }
+.lens-art[data-week="sun"] .lens-info { visibility:hidden; }
+.lens-art .week-sun { position:absolute; inset:0; color:#ffe69b; font-size:5.75cqw; }
+.lens-art .week-art,.lens-art .week-title {
+  position:absolute; left:51%; translate:-50% -50%;
+}
+.lens-art .week-art { width:21.5%; top:36.8%; }
+.lens-art .week-title { top:72.5%; }
+.lens-art[data-week="notice"] .week-title { top:39%; }
+.lens-art[data-week="notice"] .week-art,.lens-art[data-week][data-record] .week-art { display:none; }
+.lens-art[data-week="notice"] .lens-record { visibility:hidden; }

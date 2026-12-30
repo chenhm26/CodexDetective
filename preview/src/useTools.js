@@ -21,6 +21,7 @@ export function useTools(bridge,table,target) {
   const [phase,setPhase] = useState('idle')
   const [records,setRecords] = useState(null)
   const [billingError,setBillingError] = useState('')
+  const [quotaError,setQuotaError] = useState(false)
   const [feedback,setFeedback] = useState(null)
   const [lastProbe,setLastProbe] = useState(null)
   const [busy,setBusy] = useState('')
@@ -39,10 +40,6 @@ export function useTools(bridge,table,target) {
       if(data?.showAlerts) {setCompact(false);return}
       if(data?.showUpdate) {setCompact(false);setUpdateOpen(true);return}
       if(data?.update) {setUpdate(data.update);return}
-      if(Number.isInteger(data?.updateProgress)){
-        setUpdate(old=>({...old,progress:data.updateProgress}))
-        return
-      }
       if(data?.phase) {setPhase(data.phase);return}
       if(capturePending.current && data?.id===capturePending.current.id){
         capturePending.current=null
@@ -60,12 +57,16 @@ export function useTools(bridge,table,target) {
         releaseRecords(bridge,sequence,fields.key,data.result?.snapshot??closed.snapshot)
         return
       }
-      if(action.startsWith('update.') && action!=='update.check'){
-        setUpdate(old=>({...old,progress:null,error:data.error,saved:data.result?action:null}))
+      if(action.startsWith('update.')){
+        if(data.error) setUpdate(old=>({...old,error:data.error}))
         return
       }
       if(action==='billing.day'){
         setBillingError(data.error||'')
+        return
+      }
+      if(action==='quota.refresh'){
+        setQuotaError(!!data.error)
         return
       }
       if(action==='probe'){
@@ -95,14 +96,17 @@ export function useTools(bridge,table,target) {
     const id=++sequence.current
     request.current={id,action,fields}
     setFeedback(null)
-    if(action.startsWith('update.')) setUpdate(old=>({...old,progress:null,error:null,saved:null}))
+    if(action.startsWith('update.')) setUpdate(old=>({...old,error:null}))
     if(action==='billing.day') setBillingError('')
+    if(action==='quota.refresh') setQuotaError(false)
     mark(action)
     try {bridge.postMessage({id,action,...fields})}
     catch {
       request.current=null
       mark('')
       if(action==='billing.day') setBillingError('无法连接桌面工具')
+      else if(action==='quota.refresh') setQuotaError(true)
+      else if(action.startsWith('update.')) setUpdate(old=>({...old,error:'无法连接桌面工具，请重试。'}))
       else setFeedback({error:'暂时无法连接桌面工具，请重新打开侦探姬。'})
     }
   }
@@ -122,10 +126,18 @@ export function useTools(bridge,table,target) {
   }
   const probe=lastProbe && lastProbe.key===session?.key && lastProbe.model===session?.model ? lastProbe : null
   const active=!!table.capturing && !table.failed
-  const updateVersion=update.state==='available'&&!update.saved?update.version:null
+  const updateVersion=update.state==='ready'?update.version:null
+  // Show the prompt once. Never replace another dialog or expand the floating window.
+  const prompted=useRef(null)
+  useEffect(()=>{
+    if(!updateVersion||prompted.current===updateVersion) return
+    prompted.current=updateVersion
+    if(!compact&&!document.querySelector('dialog[open]')) setUpdateOpen(true)
+  },[updateVersion,compact])
   return {view,open,session,setSession,rows:localRows,pinned,compact,maximized,update,phase,active,
     updateVersion,updateOpen,setUpdateOpen,
     probe,clearProbe:()=>setLastProbe(null),records,feedback,busy:view==='capture'?captureBusy:busy,send,
+    quotaCheck:bridge&&table.quotaCheck,quotaError,
     billingError,desktop:!!bridge,mac:bridge?.platform==='macos',linux:bridge?.platform==='linux',
     disconnected:!!table.failed,loading:table.time==null&&!table.failed}
 }

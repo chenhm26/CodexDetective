@@ -5,7 +5,7 @@ import ctypes
 import logging
 from ctypes import wintypes
 
-from monitor_settings import SMALL_MINIMUM, SMALL_SIZE
+from monitor_settings import MINI_LAYOUTS
 
 WM_NCCALCSIZE, WM_NCHITTEST, WM_NCDESTROY = 0x83, 0x84, 0x82
 WM_NCPAINT, WM_NCACTIVATE = 0x85, 0x86
@@ -14,6 +14,18 @@ WM_SYSCOMMAND = 0x112
 SC_MINIMIZE, SC_MAXIMIZE, SC_CLOSE, SC_RESTORE = 0xF020, 0xF030, 0xF060, 0xF120
 COMMANDS = {'window.minimize': SC_MINIMIZE, 'window.toggle': SC_MAXIMIZE, 'window.close': SC_CLOSE}
 RESIZE_HITS = {'w': 10, 'e': 11, 'n': 12, 'nw': 13, 'ne': 14, 's': 15, 'sw': 16, 'se': 17}
+
+
+def pointer_over(hwnd, point=None):
+    """Respect the shaped window, its WebView children and any window in front."""
+    user = ctypes.windll.user32
+    if point is None:
+        point = wintypes.POINT()
+        if not user.GetCursorPos(ctypes.byref(point)):
+            return False
+    user.WindowFromPoint.restype = wintypes.HWND
+    target = user.WindowFromPoint(point)
+    return target == hwnd or bool(user.IsChild(wintypes.HWND(hwnd), wintypes.HWND(target)))
 
 
 def valid_lens_mask(mask):
@@ -40,15 +52,19 @@ def valid_lens_mask(mask):
     return True
 
 
-def lens_region(mask, size):
+def lens_region(mask, size, style="small"):
     """Keep clicks near the artwork without cutting off its antialiased edges."""
     from System import Array
     from System.Drawing import Rectangle, Region
     from System.Drawing.Drawing2D import FillMode, GraphicsPath
 
     w, h = size.Width, size.Height
-    width = min(w, h / 1.18)
-    height = width * 1.18
+    # The illustrated lens uses its own art ratio. Other masks fill a centered
+    # copy of the preset canvas, including room for the detached controls.
+    (design_w, design_h), _ = MINI_LAYOUTS[style]
+    ratio = 1.18 if style == "small" else design_h / design_w
+    width = min(w, h / ratio)
+    height = width * ratio
     # The hit region has hard edges. Keep them outside the WebView's soft edge,
     # even if CSS and the 240-row grid round in opposite directions at this DPI.
     pad = max(3, round(width * .015))
@@ -130,9 +146,18 @@ def fit_maximized(rect, top, bottom):
     rect.top = top + (bottom - rect.bottom)
 
 
-def set_compact(form, enabled, saved, scale, framed, *, small=False, topmost=True):
+def fit_window_position(position, size, work_area):
+    """Keep a restored window reachable if the display layout has changed."""
+    x, y = position
+    width, height = size
+    min_x, min_y, available_width, available_height = work_area
+    return (max(min_x, min(x, min_x + available_width - width)),
+            max(min_y, min(y, min_y + available_height - height)))
+
+
+def set_compact(form, enabled, saved, scale, framed, *, style="standard", topmost=True, mini_bounds=None):
     """Return the main window snapshot while the same form is in mini mode."""
-    from System.Drawing import Size
+    from System.Drawing import Point, Size
     from System.Windows.Forms import FormWindowState, Screen
 
     if enabled:
@@ -142,11 +167,9 @@ def set_compact(form, enabled, saved, scale, framed, *, small=False, topmost=Tru
             bounds = form.RestoreBounds if state == FormWindowState.Maximized else form.Bounds
             saved = state, bounds, form.MinimumSize, form.TopMost
         form.WindowState = FormWindowState.Normal
-        screen = Screen.FromControl(form).WorkingArea
-        # Keep the dragged corner when switching presets, including on a second screen.
-        right = screen.Right - 18 if opening else min(form.Right, screen.Right)
-        bottom = screen.Bottom - 18 if opening else min(form.Bottom, screen.Bottom)
-        if small:
+        previous = mini_bounds if opening else form.Bounds
+        screen = Screen.FromRectangle(previous if previous is not None else form.Bounds).WorkingArea
+        if style != "standard":
             # Use the actual non-client insets for the native title bar fallback.
             dx = form.Width - form.ClientSize.Width
             dy = form.Height - form.ClientSize.Height
@@ -154,16 +177,24 @@ def set_compact(form, enabled, saved, scale, framed, *, small=False, topmost=Tru
             def outer(width, height):
                 return Size(round(width * scale) + dx, round(height * scale) + dy)
 
-            form.MinimumSize = outer(*SMALL_MINIMUM)
-            form.Size = outer(*SMALL_SIZE)
+            size, minimum = MINI_LAYOUTS[style]
+            form.MinimumSize = outer(*minimum)
+            form.Size = outer(*size)
         elif framed:
             form.MinimumSize = Size(round(292*scale), round(151*scale))
             form.Size = Size(round(352*scale), round(181*scale))
         else:
             form.MinimumSize = Size(int(308*scale), int(190*scale))
             form.Size = Size(int(368*scale), int(220*scale))
-        form.Left = max(screen.Left, right - form.Width)
-        form.Top = max(screen.Top, bottom - form.Height)
+        if previous is None:
+            position = screen.Right - form.Width - 18, screen.Bottom - form.Height - 18
+        elif opening:
+            position = previous.Left, previous.Top
+        else:
+            # Changing presets in place keeps the dragged corner fixed.
+            position = previous.Right - form.Width, previous.Bottom - form.Height
+        area = screen.Left, screen.Top, screen.Width, screen.Height
+        form.Location = Point(*fit_window_position(position, (form.Width, form.Height), area))
         form.TopMost = topmost
     elif not enabled and saved is not None:
         state, bounds, minimum, pinned = saved

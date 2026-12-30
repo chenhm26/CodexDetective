@@ -39,9 +39,9 @@ async page=>{
   const reading=n=>lens.locator('.spoken-speed',{hasText:n.toFixed(1)}).waitFor({state:'attached'})
   await reading(rate)
   const partial=await lens.locator('.lens-value').isVisible()
+  await page.mouse.move(-10,-10)
   releaseFace()
   if(partial)throw Error('图层未到齐时显示了不完整的放大镜')
-  await page.mouse.move(0,0)
   await lens.getByText('周余 64%').waitFor()
   await lens.locator('img').evaluateAll(nodes=>Promise.all(nodes.map(n=>n.decode())))
   const key=()=>page.locator('main.mini').evaluate(el=>getComputedStyle(el).backgroundColor)
@@ -80,6 +80,11 @@ async page=>{
   const missed=await missedTargets()
   if(missed.length)throw Error('缩放手柄在镜框外 '+missed)
   await lens.screenshot({path:'lens-rest.png'})
+  await lens.hover()
+  await page.locator('main[data-mini-tools=shown]').waitFor()
+  const hoverMasks=await outlines()
+  if(hoverMasks.length!==2||hoverMasks[0]===hoverMasks[1]||hoverMasks[1].length!==1280)
+    throw Error('放大镜没有为浮现的按钮展开轮廓')
   for(const [i,v] of [0,20,97.4,180,320].entries()){
     rate=v
     if(v>100)speed=v*10
@@ -134,7 +139,7 @@ async page=>{
   await page.getByText('暂无待查看的提醒').waitFor()
   if(await key()==='rgba(0, 0, 0, 0)')throw Error('提醒面板仍为透明底色')
   const masks=await outlines()
-  if(masks.length!==2||masks[1]!=='')throw Error('动画重设轮廓，或提醒面板被裁剪')
+  if(masks.length!==3||masks[2]!=='')throw Error('动画重设轮廓，或提醒面板被裁剪')
   await page.keyboard.press('Escape')
   await lens.locator('.lens-frame').waitFor()
   if(!await transparent())throw Error('从提醒返回后没有恢复透明背景')

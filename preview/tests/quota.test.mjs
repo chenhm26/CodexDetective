@@ -80,3 +80,29 @@ test('离线示例用所选区间的实际示例批数，不混入用户记录',
   assert.equal(costs(q.period).output,d.total.tokens)
   assert.ok(budgets(q.report).included.value>0)
 })
+
+test('历史费率按每批所属版本和输入档位计算，未知价格不当作零',()=>{
+  const editions=new Map([
+    ['old',{standardLimit:100,models:{m:{short:[1,.1,5,1.25],long:[2,.2,8,2.5],credits:[25,1,125]}}}],
+    ['new',{standardLimit:200,models:{m:{short:[3,.4,7,4.25],long:[6,.8,10,8.5],credits:[75,3,175]}}}]
+  ])
+  const g={model:'m',count:1,inputs:150,cached:50,writes:10,output:20,long:0,floor:101}
+  const period=[{...g,edition:'old'},{...g,edition:'new'}]
+  const old=90*2+50*.2+20*8+10*2.5
+  const next=90*3+50*.4+20*7+10*4.25
+  assert.equal(costs(period,null,'history',editions).usd,(old+next)/1e6)
+  assert.equal(costs(period,null,'old',editions).usd,2*old/1e6)
+  assert.equal(costs(period,null,'new',editions).usd,2*next/1e6)
+  assert.equal(costs([g],null,'history',editions).usd,null)
+  assert.equal(costs([g],null,'unknown',editions).credits,null)
+  assert.equal(costs(period,null,'history',editions).credits,(100*100+50*4+20*300)/1e6)
+  assert.equal(costs([{...period[0],output:0,inputs:0,writes:0,cached:0,floor:0}],null,'history',editions).usd,0)
+})
+
+test('旧价格只改变历史样本，剩余预算始终按现价估算',()=>{
+  const current=project([sample],9680)
+  const historic=project([{...sample,edition:null}],9680,'history')
+  assert.equal(historic[0].usd,null)
+  assert.equal(historic[0].remainingUsd,current[0].remainingUsd)
+  assert.equal(historic[0].batches,current[0].batches)
+})

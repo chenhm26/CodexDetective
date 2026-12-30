@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
 import { Bell, BellOff, ChartNoAxesColumn, ChevronDown, ChevronRight, CircleCheck, Clock3, Gauge, PanelTop,
   Laptop, Monitor, RefreshCcw, ScanSearch, Search, ShieldAlert, Star, Wallet, X } from 'lucide-react'
-import { accountStep, alertDigest, alertGroups, alertStep, bannerEnabled, categories, defaults, filterAlerts, notification } from './alerts.mjs'
+import { deviceKinds, healthAlerts, accountStep, alertDigest, alertGroups, alertStep, bannerEnabled, categories, defaults, filterAlerts, notification, popupEvents } from './alerts.mjs'
 import { clock, elapsed, sessionLabel } from './sessions.mjs'
 import { TaskName } from './Instrument.jsx'
+import { weekSunMs } from './WeekSun.jsx'
+import { miniStyles } from './MiniStyles.jsx'
 import { Dialog } from './Dialog.jsx'
 import { Appearance, Segments, SwitchRow } from './Controls.jsx'
 import './alerts.css'
@@ -14,10 +16,10 @@ function loadPrefs(bridge) {
     const raw=bridge?document.getElementById('root').dataset.settings:localStorage.getItem(storageKey)
     const value=JSON.parse(raw||'{}')
     if(!Array.isArray(value.pins)||!Array.isArray(value.disabled)) return defaults
-    if(!['standard','small'].includes(value.miniSize)) delete value.miniSize
+    if(!miniStyles.some(([id])=>id===value.miniSize)) delete value.miniSize
     if(typeof value.miniPinned!=='boolean') delete value.miniPinned
     if(![0,10,20,30,40,50,60].includes(value.miniTransparency)) delete value.miniTransparency
-    return {...defaults,...value,system:!!bridge&&value.system===true}
+    return {...defaults,...value,pinnedOnly:value.pinnedOnly===true,system:!!bridge&&value.system===true}
   } catch {
     return defaults
   }
@@ -28,8 +30,8 @@ function setEnabled(disabled,id,enabled){
   return enabled?rest:[...rest,id]
 }
 
-export function useAlerts(data,bridge) {
-  const [prefs,setPrefs]=useState(()=>loadPrefs(bridge))
+export function useAlerts(data,bridge,previewPrefs) {
+  const [prefs,setPrefs]=useState(()=>({...loadPrefs(bridge),...previewPrefs}))
   const [open,setOpen]=useState(false)
   const [closing,setClosing]=useState(null)
   const [error,setError]=useState('')
@@ -38,7 +40,12 @@ export function useAlerts(data,bridge) {
   const [account,setAccount]=useState(null)
   const windows=!!bridge?.addEventListener&&!bridge.platform
   const watching=windows&&!prefs.disabled.includes('account')
+  const [issue,setIssue]=useState(null)
+  const [health,setHealth]=useState({})
+  const risks=healthAlerts(health,prefs)
+  const previousRisks=useRef([])
   const [arrival,setArrival]=useState([])
+  const [weekReset,setWeekReset]=useState(null)
   const last=useRef(null)
   const now=Math.floor(Date.now()/1000)
   const muted=prefs.muteUntil>now
@@ -46,6 +53,7 @@ export function useAlerts(data,bridge) {
     if(!bridge?.addEventListener) return
     function receive({data}){
       if(data?.showAlerts) setOpen(true)
+      if(data?.healthStatus) setHealth(data.healthStatus)
       if(typeof data?.closePrompt==='boolean') setClosing(data.closePrompt?{}:null)
       if(data?.closeError) setClosing(old=>old&&{error:data.closeError})
       if(data?.closeAction) setPrefs(old=>(old.closeAction??'ask')===data.closeAction?
@@ -67,14 +75,22 @@ export function useAlerts(data,bridge) {
   },[bridge])
   function announce(events){
     const at=Math.floor(Date.now()/1000)
-    if(events.length&&bannerEnabled(prefs,at)&&!document.hidden)
-      setArrival(events.map(e=>e.id))
+    if(bannerEnabled(prefs,at)&&!document.hidden){
+      // The sunrise replaces only its matching banner, never the inbox item.
+      const ids=popupEvents(events,prefs).filter(e=>!e.weekReset).map(e=>e.id)
+      if(ids.length)setArrival(ids)
+    }
     const kind=notification(events,prefs,at)
     if(bridge&&kind){
       try {bridge.postMessage({id:2,action:'notice',kind})}
       catch {setError('系统通知未发出')}
     }
   }
+  useEffect(()=>{
+    const events=risks.filter(e=>!previousRisks.current.includes(e.id))
+    previousRisks.current=risks.map(e=>e.id)
+    if(events.length)announce(events)
+  },[health,prefs.disabled])
   useEffect(()=>{
     if(!watching){setAccount(null);return}
     let timer
@@ -103,10 +119,26 @@ export function useAlerts(data,bridge) {
     const result=alertStep(before?.result,data,prefs)
     last.current={result,prefs}
     setSessionAlerts(result.current)
-    if(before?.prefs!==prefs) return
+    if(!bannerEnabled(prefs,Math.floor(Date.now()/1000))||prefs.disabled.includes('restored')||data.failed){
+      setWeekReset(null)
+    }else if(result.weekReset&&!document.hidden){
+      setWeekReset({at:result.weekReset,started:performance.now()})
+    }
     if(result.recent.length) setRecent(old=>[...result.recent,...old].slice(0,20))
-    announce(result.events)
+    // A completion can arrive while editing preferences. Keep it without replaying a threshold.
+    const events=before?.prefs===prefs?result.events:result.recent
+    if(events.length)announce(events)
   },[data,prefs,bridge])
+  useEffect(()=>{
+    if(!weekReset)return
+    const clear=()=>setWeekReset(null)
+    const timer=setTimeout(clear,weekSunMs)
+    document.addEventListener('visibilitychange',clear)
+    return ()=>{
+      clearTimeout(timer)
+      document.removeEventListener('visibilitychange',clear)
+    }
+  },[weekReset])
   function chooseClose(choice,remember=false){
     if(!closing||closing.pending) return
     // Let the host save and acknowledge before dismissing or actually exiting.
@@ -129,7 +161,7 @@ export function useAlerts(data,bridge) {
     setPrefs(value)
     try {
       if(bridge) bridge.postMessage({id:1,action:'preferences',value})
-      else localStorage.setItem(storageKey,JSON.stringify(value))
+      else if(!previewPrefs) localStorage.setItem(storageKey,JSON.stringify(value))
     } catch {
       if(patch.disabled){
         setPrefs(prefs)
@@ -154,11 +186,11 @@ export function useAlerts(data,bridge) {
   function markRead(item){
     if(!item.read&&['done','restored'].includes(item.kind)) readItems([item])
   }
-  const current=watching&&account?.item?[account.item,...sessionAlerts]:sessionAlerts
+  const current=[...(watching&&account?.item?[account.item]:[]),...risks,...sessionAlerts]
   const pending=[...visible.filter(e=>!e.read),...current]
   return {prefs,updatePrefs,closing,chooseClose,open,setOpen,muted,now,error,desktop:!!bridge,bridge,
-    windows,watching,account:watching?account:null,enable:(id,on)=>updatePrefs({disabled:setEnabled(prefs.disabled,id,on)}),
-    deviceSync:data.resets?.deviceSync,platform:bridge?.platform,arrival,pending,
+    windows,watching,issue,setIssue,health,setHealth,risks,account:watching?account:null,enable:(id,on)=>updatePrefs({disabled:setEnabled(prefs.disabled,id,on)}),
+    deviceSync:data.resets?.deviceSync,platform:bridge?.platform,arrival,pending,weekReset,
     current,recent:visible,markRead,readItems,clear:()=>setRecent([]),count:pending.length}
 }
 
@@ -170,8 +202,8 @@ export function AlertButton({center}) {
     {(error||count>0)&&<b>{error?'!':count>99?'99+':count}</b>}<span>{count?'条提醒':'提醒'}</span></button>
 }
 
-const symbols={done:CircleCheck,stall:Clock3,low:Wallet,slow:Gauge,diff:ScanSearch,restored:RefreshCcw,many:Bell,account:ShieldAlert}
-const destinations={done:'查看任务',stall:'查看任务',low:'查看额度',restored:'查看额度',diff:'核对模型',slow:'查看趋势',account:'查看修复'}
+const symbols={diagnostic:ShieldAlert,disk:Gauge,config:ShieldAlert,compact:RefreshCcw,done:CircleCheck,stall:Clock3,low:Wallet,slow:Gauge,diff:ScanSearch,restored:RefreshCcw,many:Bell,account:ShieldAlert}
+const destinations={diagnostic:'查看原因',disk:'查看占用',config:'检查配置',compact:'查看任务',done:'查看任务',stall:'查看任务',low:'查看额度',restored:'查看额度',diff:'核对模型',slow:'查看趋势',account:'查看处理步骤'}
 export function KindIcon({kind}){
   const Icon=symbols[kind]
   return <span className="kind-icon" data-kind={kind}><Icon aria-hidden="true"/></span>
@@ -211,7 +243,7 @@ export function AlertList({items,jump,pins=[],compact=false,group=false,filtered
   })
 }
 
-export function useAlertBanner({arrival,pending},returnFocus){
+export function useAlertBanner({arrival,pending,prefs,muted},returnFocus){
   const [ids,setIds]=useState([])
   const banner=useRef(null)
   const focused=useRef(false)
@@ -229,7 +261,13 @@ export function useAlertBanner({arrival,pending},returnFocus){
     },7000)
     return ()=>clearTimeout(timer)
   },[ids])
-  const items=pending.filter(item=>ids.includes(item.id))
+  const items=muted||prefs.banner===false?[]:popupEvents(pending.filter(item=>ids.includes(item.id)),prefs)
+  useEffect(()=>{
+    // Discard hidden IDs so a later pin or unmute cannot replay an earlier banner.
+    if(items.length===ids.length)return
+    const visible=new Set(items.map(item=>item.id))
+    setIds(old=>old.filter(id=>!ids.includes(id)||visible.has(id)))
+  },[ids,items])
   function dismiss(){
     returnFocus?.current?.focus()
     focused.current=false
@@ -314,7 +352,7 @@ function AlertLog({center,jump,failed,filters,setFilters}){
       <AlertList items={recent} {...{jump,pins,filtered}} group/>
     </>}
     {current.length>0&&<>
-      <h3>当前提醒 <small>{current.length} 条{!filtered&&!current.some(e=>e.kind==='account')&&' · 所有监控会话'}</small></h3>
+      <h3>当前提醒 <small>{current.length} 条{!filtered&&!current.some(e=>deviceKinds.includes(e.kind))&&' · 所有监控会话'}</small></h3>
       <AlertList items={current} {...{jump,pins,filtered}} group/>
     </>}
     {!count&&(filtered?<div className="alert-empty">
@@ -445,7 +483,7 @@ export function AlertPanel({center,jump,failed,appearance,setAppearance}) {
         </label>
       </div>}
       {desktop&&<div className="alert-channels">
-        <SwitchRow icon={RefreshCcw} label="自动检查更新" description="启动时检查一次，之后每小时检查。下载前由你确认。"
+        <SwitchRow icon={RefreshCcw} label="自动检查更新" description="启动时和之后每小时自动检查并下载新版。重启前会请你确认。"
           checked={prefs.autoCheck!==false} onChange={autoCheck=>updatePrefs({autoCheck})}/>
         {document.getElementById('root').dataset.activity==='1'&&
           <SwitchRow key={error||'activity'} icon={ChartNoAxesColumn} label="参与设备统计"
@@ -463,11 +501,15 @@ export function AlertPanel({center,jump,failed,appearance,setAppearance}) {
           checked={prefs.banner!==false} onChange={banner=>updatePrefs({banner})}/>
         {desktop&&<SwitchRow icon={Monitor} label={center.platform==='linux'?'系统通知':center.platform==='macos'?'Mac 通知':'Windows 通知'} description="仅显示类型，悬浮窗可见时不弹出"
           checked={prefs.system} onChange={system=>updatePrefs({system})}/>}
+        <SwitchRow icon={Star} label="仅收藏任务弹出提醒"
+          description={prefs.pinnedOnly&&!prefs.pins.length?'还没有收藏任务。点击任务旁的星标后即可收到弹出提醒。':
+            '其他任务仍保留提醒记录。额度、整体降速和本机风险照常提醒。'}
+          checked={prefs.pinnedOnly} onChange={pinnedOnly=>updatePrefs({pinnedOnly})}/>
       </div>
       <p>{muted?'静音期间暂停横幅和系统通知，仍保留提醒记录。':'静音只暂停横幅和系统通知，提醒仍可在窗口中查看。'}</p>
       <h3>提醒类型</h3>
       <div className="alert-kinds">{Object.entries(categories).map(([id,text])=>
-        (id!=='account'||center.windows)&&<SwitchRow key={id} label={text} checked={!prefs.disabled.includes(id)} onChange={value=>center.enable(id,value)}/>
+        (id!=='account'||center.windows)&&(desktop||!deviceKinds.includes(id))&&<SwitchRow key={id} label={text} checked={!prefs.disabled.includes(id)} onChange={value=>center.enable(id,value)}/>
       )}</div>
       <div className="limits">
         <label>无输出超过 <select value={prefs.stall} onChange={e=>updatePrefs({stall:Number(e.target.value)})}>
@@ -476,7 +518,8 @@ export function AlertPanel({center,jump,failed,appearance,setAppearance}) {
           {[5,10,15,20,30].map(v=><option key={v} value={v}>{v}%</option>)}</select></label>
       </div>
       {!failed&&<div aria-live="polite"><AlertList items={current.filter(e=>e.kind==='low')} jump={jump}/></div>}
-      <p>无输出只提醒你回去看一眼。已知在运行工具或等待确认的任务会跳过。额度恢复以同一账号的新回报为准。</p>
+      <p>无输出提醒会跳过正在运行工具或等待确认的任务。额度恢复以同一账号的新回报为准。</p>
+      <p>同一轮在 10 分钟内压缩至少 3 次且用量继续增加时，提醒一次。已知的手动压缩不计入，任务会继续运行。</p>
       <div className="limits"><label>实时布局 <select value={prefs.density} onChange={e=>updatePrefs({density:e.target.value})}>
         <option value="auto">随窗口调整</option><option value="dense">紧凑</option><option value="full">展开</option>
       </select></label></div>
@@ -488,9 +531,9 @@ function MiniSettings({prefs,updatePrefs,desktop}){
   const percent=prefs.miniTransparency??0
   const label=percent?percent+'%':'不透明'
   return <div className="mini-settings">
-    <div>悬浮窗样式
+    <div className="mini-style-setting">悬浮窗样式
       <Segments label="悬浮窗样式" value={prefs.miniSize??'standard'} onChange={miniSize=>updatePrefs({miniSize})}
-        options={[['standard','仪表盘'],['small','放大镜']]}/>
+        options={miniStyles}/>
     </div>
     <label>悬浮窗透明度
       <input type="range" min="0" max="60" step="10" value={percent} aria-label="悬浮窗透明度"

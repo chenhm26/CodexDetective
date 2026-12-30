@@ -4,8 +4,8 @@ import ctypes
 import logging
 from contextlib import ExitStack
 
-from monitor_settings import MINI_TRANSPARENCIES
-from window_frame import lens_region, set_compact, set_lens_alpha, set_lens_frame
+from monitor_settings import MINI_TRANSPARENCIES, SHAPED_MINI_STYLES
+from window_frame import lens_region, pointer_over, set_compact, set_lens_alpha, set_lens_frame
 
 WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST = 0x40000, 0x80, 0x8
 
@@ -67,8 +67,10 @@ class TrayWindow:
         self.composited = False
         self.scale = scale
         self.framed = False
+        self.mini_hover = False
         self.lens_mask = ""
         self.normal = None
+        self.mini_bounds = None
         self.taskbar = None
         self.prompting = False
         self.exiting = False
@@ -164,16 +166,25 @@ class TrayWindow:
         elif self.lens_mask:
             self.set_outline(self.lens_mask)
 
+    def sync_hover(self):
+        # WebView2 delegates the miniature's drag areas to the native frame.
+        visible = self.framed and self.compact and self.form.Visible
+        inside = visible and pointer_over(self.form.Handle.ToInt64())
+        if self.mini_hover != inside:
+            self.mini_hover = inside
+            self.send({"miniHover": inside})
+
     def set_outline(self, mask):
         from System.Windows.Forms import FormWindowState
-        if mask and not (self.framed and self.compact and self.prefs.mini_settings["miniSize"] == "small"):
+        style = self.prefs.mini_settings["miniSize"]
+        if mask and not (self.framed and self.compact and style in SHAPED_MINI_STYLES):
             return
         self.lens_mask = mask
         if not mask or not self.composited or self.form.WindowState != FormWindowState.Normal:
             self.form.Region = None
             return
         try:
-            self.form.Region = lens_region(mask, self.form.ClientSize)
+            self.form.Region = lens_region(mask, self.form.ClientSize, style)
         except Exception as exc:
             # A rectangular fallback is preferable to a clipped or unreachable window.
             self.lens_mask = ""
@@ -194,19 +205,24 @@ class TrayWindow:
     def apply_layout(self, enabled, *, resize=False):
         from System.Windows.Forms import FormWindowState
         switching = enabled != self.compact
+        if switching:
+            self.mini_hover = False
         if not switching and not resize:
             return
         if not self.form.Visible and self.compact:
             self.activate()
         if self.form.WindowState == FormWindowState.Minimized:
             self.form.WindowState = FormWindowState.Normal
+        if self.compact and not enabled:
+            self.mini_bounds = self.form.Bounds
         # WinForms restores the last visible state on Show. Resize while visible
         # so that a maximized main window really returns to normal for the mini.
         settings = self.prefs.mini_settings
-        if self.lens_mask and (not enabled or settings["miniSize"] != "small"):
+        if self.lens_mask:
             self.set_outline("")
         self.normal = set_compact(self.form, enabled, self.normal, self.scale, self.framed,
-                                  small=settings["miniSize"] == "small", topmost=settings["miniPinned"])
+                                  style=settings["miniSize"], topmost=settings["miniPinned"],
+                                  mini_bounds=self.mini_bounds)
         self.apply_window_style()
 
     def apply_window_style(self):
@@ -219,7 +235,7 @@ class TrayWindow:
         if visible:
             self.form.Hide()
         try:
-            lens = self.framed and self.compact and self.prefs.mini_settings["miniSize"] == "small"
+            lens = self.framed and self.compact and self.prefs.mini_settings["miniSize"] in SHAPED_MINI_STYLES
             # Windows can also paint a caption on title/icon changes, without
             # WM_NCPAINT. Remove the frame at its source, including the sizing
             # border, and let WinForms preserve that style on opacity changes.

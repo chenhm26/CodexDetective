@@ -1,8 +1,11 @@
 import catalog from './rates.json' with {type:'json'}
 
 // USD per million tokens in the same order as pricing.py.
-export const checked=catalog.checked
-export const rates=new Map(Object.entries(catalog.models))
+export const editions=new Map(catalog.editions.map(e=>[e.id,e]))
+export const currentEdition=catalog.editions.at(-1)
+export const sources=catalog.sources
+export const checked=currentEdition.checked
+export const rates=new Map(Object.entries(currentEdition.models))
 export const weeklyTokens=row=>Number.isFinite(row.inputs)&&row.accounted===row.count
   ?row.inputs+row.tokens:null
 
@@ -34,6 +37,12 @@ export function cycleStatus(row,now) {
   return row.end<=now?'已结束':'进行中'
 }
 
+export function resetRemaining(row,now) {
+  const value=row.remainingAtReset
+  const ended=row.end<=now&&(row.early||row.end===row.reset)
+  return ended&&Number.isFinite(value)&&value>=0&&value<=100?value:null
+}
+
 export function demoPrice(tokens) {
   return costs([{model:'gpt-6.3-astra',count:1,inputs:48600,cached:43700,writes:0,output:tokens}]).usd
 }
@@ -41,27 +50,30 @@ export function demoPrice(tokens) {
 export function demoCycles(at) {
   const day=86400
   const start=at-day*7+308880
-  return [[start,at+308880,600,240000],[start-day,start,479,186000],[start-2*day,start-day,892,375000]]
-    .map(([from,end,count,tokens],i)=>{
+  return [[start,at+308880,600,240000,null],[start-day,start,479,186000,27.5],[start-2*day,start-day,892,375000,0]]
+    .map(([from,end,count,tokens,remainingAtReset],i)=>{
       const inputs=count*50000,cached=count*45000
       const usd=costs([{model:'gpt-6.3-astra',inputs,cached,writes:0,count,output:tokens}]).usd
       return {start:from,end,reset:from+7*day,early:i>0,usageDays:i?1:4,count,inputs,cached,writes:0,
-        tokens,accounted:count,priced:count,usd}
+        tokens,accounted:count,priced:count,usd,remainingAtReset,remainingReportedAt:i?end-90:null}
     })
 }
 
-export function costs(groups, model) {
+export function costs(groups, model, mode='current', book=editions) {
   const sum={count:0,inputs:0,cached:0,writes:0,output:0,unpriced:0}
   let usd=0, credits=0
   for(const g of groups) {
     for(const k of ['count','inputs','cached','writes','output']) sum[k]+=g[k]
-    const rate=rates.get(model??g.model)
-    if(!rate) {
+    const selected=mode==='current'?currentEdition:book.get(mode==='history'?g.edition:mode)
+    const key=model??g.model
+    const rate=selected&&Object.hasOwn(selected.models,key)?selected.models[key]:null
+    if(!rate||(mode!=='current'&&!Number.isInteger(g.floor))) {
       sum.unpriced+=g.count
       continue
     }
     const fresh=g.inputs-g.cached
-    const [input,read,out,write]=g.long?rate.long:rate.short
+    const long=mode==='current'?g.long:g.floor>selected.standardLimit
+    const [input,read,out,write]=long?rate.long:rate.short
     const [ci,cr,co]=rate.credits
     usd+=(fresh-g.writes)*input+g.cached*read+g.output*out+g.writes*write
     credits+=fresh*ci+g.cached*cr+g.output*co
@@ -104,25 +116,38 @@ export function budgets(report) {
   return {included,extra}
 }
 
-export function project(period, budget) {
+export function project(period, budget, mode='current') {
   return Array.from(rates.keys(),model=>{
     const c=costs(period,model)
     const ratio=Number.isFinite(budget)&&c.credits>0?budget/c.credits:null
-    return {model,...c,batches:ratio===null?null:Math.floor(c.count*ratio),
+    const sample=mode==='current'?c:costs(period,model,mode)
+    return {model,...sample,batches:ratio===null?null:Math.floor(c.count*ratio),
       remainingOutput:ratio===null?null:Math.floor(c.output*ratio),
       remainingUsd:ratio===null?null:c.usd*ratio}
   })
 }
 
+export function rateBreakdown(period){
+  const groups=new Map()
+  for(const g of period){
+    const key=g.edition??null
+    if(!groups.has(key))groups.set(key,[])
+    groups.get(key).push(g)
+  }
+  return Array.from(groups,([id,batches])=>({id,...costs(batches,null,'history')}))
+    .sort((a,b)=>(editions.get(b.id)?.start??0)-(editions.get(a.id)?.start??0))
+}
+
 export function demoQuota(data) {
   const {count,tokens}=data.total
-  const period=count?[{model:'gpt-6.3-astra',long:0,count,inputs:count*48600,
+  const edition=catalog.editions.findLast(e=>e.start<=data.synced)?.id??null
+  const period=count?[{model:'gpt-6.3-astra',long:0,floor:0,edition,count,inputs:count*48600,
     cached:count*43700,writes:0,output:tokens}]:[]
   const sample=[{model:'gpt-6.3-astra',long:0,count:600,inputs:30000000,
     cached:27000000,writes:0,output:240000}]
   const at=new Date(2026,11,21,11,1,52).getTime()/1000
   const week={minutes:10080,used:36,reset:at+308880,total:600,remoteCount:200,delta:12,
     start:at-86400,end:at-650,sample}
-  return {period,remoteCount:Math.floor(count/3),cycles:demoCycles(at),cycleCount:3,cyclePage:1,cyclePages:1,
+  return {period,tariff:currentEdition.id,remoteCount:Math.floor(count/3),cycles:demoCycles(at),cycleCount:3,cyclePage:1,cyclePages:1,
     report:{plan:'pro',at,balance:1800,windows:[week]}}
 }

@@ -1,8 +1,9 @@
 """Read only the Codex usage meter and token counters. No account identifiers."""
+from bisect import bisect_left
 import math
 import re
 
-from pricing import LIMIT, priced_rows, valid_counts
+from pricing import BOOK, LIMIT, priced_rows, valid_counts
 
 
 def accounting_row(uid, call):
@@ -44,7 +45,7 @@ class Sample:
         self.total = self.remote = self.accounted_remote = self.unknown = 0
         self.models = {}
 
-    def add(self, row):
+    def add(self, row, edition=None):
         if row["eligible"] is None:
             self.unknown += row["count"]
             return
@@ -55,11 +56,15 @@ class Sample:
         if not row["accounted"]:
             return
         self.accounted_remote += row["remote"]
-        self.add_model(row)
+        self.add_model(row, edition)
 
-    def add_model(self, row):
-        key = row["model"],row["long"]
-        group = self.models.setdefault(key,dict(model=key[0],long=key[1]))
+    def add_model(self, row, edition=None):
+        key = row["model"], row["long"]
+        group = dict(model=key[0], long=key[1])
+        if edition is not None:
+            key += (edition, row["floor"])
+            group.update(edition=edition or None, floor=row["floor"])
+        group = self.models.setdefault(key, group)
         for field in ("count","inputs","cached","writes","output"):
             group[field] = group.get(field,0)+row[field]
 
@@ -69,7 +74,7 @@ class Sample:
         self.accounted_remote += other.accounted_remote
         self.unknown += other.unknown
         for row in other.models.values():
-            self.add_model(row)
+            self.add_model(row, (row["edition"] or "") if "edition" in row else None)
 
     def groups(self):
         return [self.models[k] for k in sorted(self.models)]
@@ -79,6 +84,7 @@ class QuotaCache:
     """Only the last set of meter intervals, never an account identifier."""
     def __init__(self):
         self.samples = {}
+        self.versioned = False
         self.counts = {}
 
     def advance(self, changed):
@@ -86,12 +92,24 @@ class QuotaCache:
         self.counts = {a:r for a,r in self.counts.items() if r[0]<=changed}
 
 
-def sample_ranges(db, ranges, cache=None):
+def sample_ranges(db, ranges, cache=None, *, versioned=False):
     # Split at actual window boundaries. A batch may contribute to the
     # selected period and both meters, but is read and grouped only once.
     results = {span:Sample() for span in ranges}
     points = {point for span in results for point in span}
+    columns = grouping = ""
+    if versioned:
+        # Split before grouping. Threshold crossings cannot be reconstructed from a
+        # model's total input. A bucket's lower bound works for every saved edition.
+        low, high = min(points), max(points)
+        points.update(e["start"] for e in BOOK.editions if low < e["start"] < high)
+        tiers = " ".join(f"WHEN inputs>{n} THEN {n+1}" for n in reversed(BOOK.floors))
+        columns = f", CASE {tiers} ELSE 0 END AS floor"
+        grouping = ",floor"
     if cache:
+        if cache.versioned != versioned:
+            cache.samples.clear()
+            cache.versioned = versioned
         start,end = ranges[0]
         # Keep the selected period's moving lower edge out of stable intervals.
         anchor = math.ceil(start/60)*60
@@ -113,11 +131,12 @@ def sample_ranges(db, ranges, cache=None):
             source = LOCAL_USAGE if unfiltered_local(db,lower,b) else "quota_usage"
             rows = db.execute(f"""SELECT eligible,accounted,requested AS model,inputs>{LIMIT} AS long,
                 count(*) AS count,count(device) AS remote,sum(inputs) AS inputs,
-                sum(cached) AS cached,sum(writes) AS writes,sum(tokens) AS output
+                sum(cached) AS cached,sum(writes) AS writes,sum(tokens) AS output{columns}
                 FROM {source} WHERE at>=? AND at<?
-                GROUP BY eligible,accounted,requested,inputs>{LIMIT}""",(lower,b))
+                GROUP BY eligible,accounted,requested,inputs>{LIMIT}{grouping}""",(lower,b))
+            edition = (BOOK.at(a) or {}).get("id", "") if versioned else None
             for row in rows:
-                part.add(row)
+                part.add(row, edition)
         for target in targets:
             target.include(part)
         if cache and len(part.models)<=128:
@@ -188,12 +207,18 @@ WEEK_SECONDS = WEEK_MINUTES * 60
 RESET_SKEW = 10  # Seconds of countdown rounding seen in concurrent replies.
 
 
-def weekly_cycles(observations):
+def weekly_window(item):
+    return next((w for w in item["windows"] if w["minutes"] == WEEK_MINUTES), None)
+
+
+def weekly_cycles(observations, ordered=None):
     """Observed weekly windows only. A restored week replaces its old deadline."""
     cycles = []
     active = identity = None
     boundary = 0
-    for at in sorted(observations):
+    if ordered is None:
+        ordered = sorted(observations)
+    for at in ordered:
         item = observations[at]
         owner = (item.get("scope"), item["plan"])
         if identity is not None and owner != identity:
@@ -202,7 +227,7 @@ def weekly_cycles(observations):
             active = None
             boundary = at
         identity = owner
-        week = next((w for w in item["windows"] if w["minutes"] == WEEK_MINUTES), None)
+        week = weekly_window(item)
         if not week or week["reset"] <= at:
             continue
         reset = week["reset"]
@@ -224,7 +249,8 @@ def weekly_cycles(observations):
             elif start < active["end"]:
                 active.update(end=start, early=True)
         active = dict(start=start, end=reset, reset=reset, first=at, last=at,
-                      used=week["used"], early=False, partial=boundary>expected)
+                      used=week["used"], early=False, partial=boundary>expected,
+                      renewed=active is not None)
         cycles.append(active)
     return cycles
 
@@ -254,6 +280,8 @@ def current_report(observations, cycles=None):
         points = []
         for at in ordered:
             old = observations[at]
+            if BOOK.credit_start is not None and at < BOOK.credit_start:
+                break
             if old["plan"] != latest["plan"] or at < lower:
                 break
             prev = next((v for v in old["windows"] if v["minutes"] == w["minutes"]),None)
@@ -284,14 +312,23 @@ def current_report(observations, cycles=None):
             last, last_level = changes[-1]
             delta = round(last_level-first_level,6)
         windows.append(dict(w, start=first, end=last, delta=delta))
-    return dict({k:v for k,v in latest.items() if k!="scope"},windows=windows,
-                identified=bool(latest.get("scope")),since=ordered[-1] if cut else None)
+    report = dict({k:v for k,v in latest.items() if k!="scope"},windows=windows,
+                  identified=bool(latest.get("scope")),since=ordered[-1] if cut else None)
+    if (report["identified"] and cycles and cycles[-1]["renewed"]
+            and any(w["minutes"]==WEEK_MINUTES and w["reset"]==cycles[-1]["reset"] for w in windows)):
+        # The boundary can precede the first local confirmation by hours.
+        # Use the latter for one-shot feedback and the former for forecasts.
+        report["weekConfirmedAt"] = cycles[-1]["first"]
+        if cycles[-2]["early"]:
+            report["earlyAt"] = cycles[-1]["start"]
+    return report
 
 
 class MeterHistory:
     """Advance a repeated observation without changing any percentage boundary."""
     def __init__(self):
         self.observations = {}
+        self.ordered = []
         self.cycles = []
         self.report = None
         self.since = None
@@ -306,6 +343,7 @@ class MeterHistory:
                 # Keep the old samples for an out-of-order correction. Equal
                 # samples can share the immutable window and billing details.
                 self.observations[at] = dict(last,at=at)
+                self.ordered.append(at)
                 self.report = dict(previous,at=at)
                 return
         self.observations[at] = item
@@ -324,11 +362,25 @@ class MeterHistory:
     def refresh(self, since, now):
         if self.dirty or self.since!=since or (self.report and self.report["at"]>now+60):
             self.observations = {at:r for at,r in self.observations.items() if since<=at<=now+60}
-            self.cycles = weekly_cycles(self.observations)
+            self.ordered = sorted(self.observations)
+            self.cycles = weekly_cycles(self.observations,self.ordered)
             self.report = current_report(self.observations,self.cycles)
             self.since = since
             self.dirty = False
         return self.cycles,self.report
+
+    def weekly_before(self, cycle, end):
+        """An old reply can land between the actual reset and its first confirmation."""
+        if cycle["last"] < end:
+            return cycle["last"],cycle["used"]
+        for i in range(bisect_left(self.ordered,end)-1,-1,-1):
+            at = self.ordered[i]
+            if at < cycle["first"]:
+                break
+            week = weekly_window(self.observations[at])
+            if week and at < week["reset"] and abs(week["reset"]-cycle["reset"])<=RESET_SKEW:
+                return at,week["used"]
+        return None
 
 
 def sample_span(w, now):
@@ -384,14 +436,19 @@ def usage_report(db, report, now, skipped, remote_gap, *, samples=None, cache=No
     return dict(report,windows=windows)
 
 
-def quota_view(db, report, start, end, now, skipped, remote_gap, cache=None):
+def quota_view(db, report, start, end, now, skipped, remote_gap, cache=None, *, tariff=None):
     after = report.get("since") if report else None
     start = max(start,after or 0)
     spans = [(start,end)]
     if report:
         spans.extend(span for w in report["windows"] if (span:=sample_span(w,now)))
-    samples = sample_ranges(db,spans,cache)
+    versioned = tariff == BOOK.editions[-1]["id"]
+    samples = sample_ranges(db,spans,cache,versioned=versioned)
     period = samples[start,end]
-    return dict(period=period.groups(),remoteCount=period.accounted_remote,unverified=period.unknown,
+    details = {}
+    if tariff is not None:
+        details["tariff"] = tariff if versioned else "mismatch"
+        details["creditStart"] = BOOK.credit_start
+    return dict(**details, period=period.groups(),remoteCount=period.accounted_remote,unverified=period.unknown,
                 remoteIncomplete=remote_gap>0 and remote_gap>=start,
                 report=usage_report(db,report,now,skipped,remote_gap,samples=samples,cache=cache))

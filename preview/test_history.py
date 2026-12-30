@@ -1704,6 +1704,40 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual(view["total"]["priced"],0)
         self.assertIsNone(view["total"]["usd"])
 
+    def test_reset_remaining_uses_the_last_weekly_reading_strictly_before_each_reset(self):
+        self.limit(2,15,reset=604800)
+        self.limit(18,73.4,reset=604803,secondary=dict(used_percent=98,window_minutes=300,resets_at=500))
+        self.limit(20,97,reset=604800)  # Old reply at the inferred boundary.
+        self.limit(25,1,reset=604820)
+        self.limit(26,84,reset=604800)  # Another old reply after confirmation.
+        self.limit(38,100,reset=604820)
+        self.limit(41,0,reset=604840)
+        self.h.sync(50)
+        for view in ("weeks","weeks_export","quota","export"):
+            with self.subTest(view=view):
+                data=self.h.query(dict(view=view),50)
+                rows=data.get("quota",data.get("analysis",data))
+                cycles=rows.get("cycles",rows.get("items"))
+                self.assertEqual([(r["remainingAtReset"],r["remainingReportedAt"]) for r in cycles],
+                                 [(None,None),(0,38),(26.6,18)])
+
+    def test_regular_expiry_saves_remaining_even_without_new_usage(self):
+        self.limit(10,0,reset=120)
+        with self.h.reuse_queries():
+            self.h.sync(100)
+            self.assertIsNone(self.h.query(dict(view="weeks"),100)["items"][0]["remainingAtReset"])
+            self.h.sync(120)
+            self.assertEqual(self.h.query(dict(view="weeks"),120)["items"][0]["remainingAtReset"],100)
+
+    def test_switching_plan_does_not_waste_quota_and_late_only_readings_are_unknown(self):
+        self.limit(2,40,reset=604800)
+        self.limit(12,85,reset=604810,plan="plus")
+        self.limit(61,75,reset=604840,plan="plus")
+        self.limit(65,1,reset=604860,plan="plus")
+        self.h.sync(70)
+        rows=self.h.query(dict(view="weeks"),70)["items"]
+        self.assertEqual([r["remainingAtReset"] for r in rows],[None,None,15,None])
+
     def test_week_costs_cover_whole_period_even_after_expiry_and_restart(self):
         self.limit(1,10,reset=604800)
         for t in [2,3,4,24]:
@@ -1720,9 +1754,15 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual(rows[1]["end"],24)
         self.assertEqual((rows[1]["inputs"],rows[1]["cached"],rows[1]["tokens"]),(600,450,90))
         self.assertAlmostEqual(rows[1]["usd"],3*(40*8+150*.4+10*10+30*40)/1e6)
+        with closing(sqlite3.connect(self.file)) as db,db:
+            db.execute("DROP TABLE IF EXISTS weekly_unused")
+        self.h=History(self.home,self.file)
+        self.h.sync(103)
+        self.assertEqual(cycles(103)[1]["remainingAtReset"],90)
         self.h=History(self.home,self.file)
         self.h.sync(17*86400)
         self.assertEqual([r["count"] for r in cycles(17*86400)],[2,3])
+        self.assertEqual(cycles(17*86400)[1]["remainingAtReset"],90)
 
     def period_counts(self, now):
         weeks = self.h.query(dict(view="weeks"),now)["items"]
@@ -1804,6 +1844,40 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual(old["cycles"][-1]["tokens"],30)
         export=self.h.query(dict(view="export",start=31,end=64),401)["analysis"]
         self.assertEqual([w["start"] for w in export["cycles"]],[60,30])
+
+    def test_versioned_query_separates_different_thresholds_and_leaves_current_aggregates_intact(self):
+        from pricing import BOOK, RateBook
+        book = RateBook([dict(BOOK.editions[0], id="first", start=3, standardLimit=100),
+                         dict(BOOK.editions[-1], id="second", start=5)])
+        for t, n in ((2,100), (3,100), (4,101), (5,101), (6,272001)):
+            self.priced(t,n,0,0)
+        self.h.sync(20)
+        request = dict(view="quota", start=2, end=7)
+        with patch("preview.quota.BOOK", book):
+            plain = self.h.query(request,20)
+            updated = self.h.query(dict(request,tariff="second"),20)
+            self.assertEqual(updated["total"],plain["total"])
+            self.assertEqual(updated["quota"]["tariff"], "second")
+            groups = updated["quota"]["period"]
+            self.assertCountEqual([(g["edition"],g["floor"],g["count"]) for g in groups],
+                [(None,0,1),("first",0,1),("first",101,1),("second",101,1),("second",272001,1)])
+            self.assertEqual(self.h.query(request,20)["quota"]["period"],plain["quota"]["period"])
+            self.assertEqual(self.h.query(dict(request,tariff="second"),20)["quota"]["period"],groups)
+            self.assertEqual(self.h.query(dict(request,tariff="stale"),20)["quota"]["tariff"],"mismatch")
+            with self.assertRaises(ValueError):
+                self.h.query(dict(request,view="calls",tariff="second"),20)
+
+    def test_credit_repricing_cannot_reuse_a_percentage_step_before_the_change(self):
+        from preview.quota import current_report
+        from pricing import BOOK, RateBook
+        models = {k:dict(v, credits=[1,2,3]) for k,v in BOOK.editions[-1]["models"].items()}
+        book = RateBook([dict(BOOK.editions[0], id="first", start=1),
+                         dict(BOOK.editions[-1], id="second", start=5, models=models)])
+        readings = {i:dict(scope="abc", plan="pro", windows=[dict(minutes=300, used=i, reset=900)])
+                    for i in (1,2,3,5,6,7)}
+        with patch("preview.quota.BOOK", book):
+            window = current_report(readings)["windows"][0]
+            self.assertEqual((window["start"],window["end"],window["delta"]), (6,7,1))
 
     def test_quota_snapshot_uses_matching_limit_only_and_separate_period(self):
         self.limit(2,18,reset=880)

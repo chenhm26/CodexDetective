@@ -22,18 +22,19 @@ from pricing import cost_nano
 # Match the envelope, never search inside an agent response or tool output.
 HEADER = re.compile(
     rb'^\{"timestamp":"([^"]+)",(?:"ordinal":\d+,)?"type":"'
-    rb'(token_usage_record|event_msg|turn_context)","payload":\{(?:"type":"([^"]+)")?'
+    rb'(token_usage_record|event_msg|turn_context|compacted)","payload":\{(?:"type":"([^"]+)")?'
 )
 USAGE = b'"type":"token_usage_record"'
 START = b'"type":"task_started"'
 CHUNK = 512 * 1024
+COMPACTION_WINDOW = 600
 TOOL_START = (b"exec_command_begin", b"patch_apply_begin", b"mcp_tool_call_begin")
 TOOL_END = (b"exec_command_end", b"patch_apply_end", b"mcp_tool_call_end")
 APPROVAL = (b"exec_approval_request", b"apply_patch_approval_request")
 
 
 def tail_start(stream, size, cutoff):
-    """On first open, find the last two samples and a full minute of history."""
+    """Find enough samples for speed and the requested lookback on first open."""
     position = size
     samples = 0
     while position:
@@ -83,6 +84,7 @@ class Session:
         self.path = None
         self.provider = ""
         self.project = ""
+        self.workspace = None
         self.reset()
 
     def reset(self):
@@ -110,6 +112,53 @@ class Session:
         self.started_at = stamp
         self.last_output = None
         self.activities = {}
+        self.compactions = deque(maxlen=64)
+        self.last_usage = None
+
+    def record_compaction(self, at, kind, data):
+        # Rollouts may contain both a compacted item and a matching context_compacted event.
+        # Never inspect summaries or the history embedded in a compaction.
+        if self.finished or (self.started_at is not None and at < self.started_at):
+            return
+        latest = data.get("latest_token_usage_record") or {}
+        if not isinstance(latest, dict):
+            return
+        # The live tail can start after task_started, with a compaction before the first
+        # counter. Require consistent identifiers before seeding a previously unknown turn.
+        turn = self.turn or data.get("turn_id") or latest.get("turn_id")
+        if not isinstance(turn, str) or not turn:
+            return
+        for source in (data, latest):
+            if (source.get("turn_id") not in (None, turn)
+                    or source.get("thread_id") not in (None, self.thread)):
+                return
+        if not self.turn:
+            self.begin_turn(turn, None)
+        key = data.get("compaction_response_id") or data.get("response_id")
+        if not isinstance(key, str) or not key:
+            key = None
+        trigger = data.get("trigger")
+        if trigger not in ("manual", "auto"):
+            trigger = None
+        for index, (when, source, prior, reason) in enumerate(self.compactions):
+            duplicate = (key and key == prior) or (not (key and prior) and
+                        (when == at or (source != kind and abs(at - when) <= 2)))
+            if duplicate:
+                # A known manual operation stays manual even if its paired event omits the reason.
+                reason = "manual" if trigger == "manual" else reason or trigger
+                self.compactions[index] = (when, source, prior or key, reason)
+                return
+        self.compactions.append((at, kind, key, trigger))
+
+    def compaction_status(self, now):
+        if self.finished or len(self.compactions) < 3 or self.last_usage is None:
+            return None
+        items = [(when, reason) for when, _, _, reason in self.compactions
+                 if now - COMPACTION_WINDOW <= when <= now and reason != "manual"]
+        if len(items) < 3 or not min(t for t, _ in items) < self.last_usage <= now:
+            return None
+        return {"count": len(items), "auto": all(reason == "auto" for _, reason in items),
+                "at": max(t for t, _ in items)}
 
     def mark_token_count(self, at):
         # A tool may finish between usage and the first token_count. The
@@ -135,7 +184,7 @@ class Session:
                 self.activities[key] = "approval" if event in APPROVAL else "tool"
             return
         if kind == b"event_msg" and event not in (
-            b"task_started", b"token_count", b"task_complete", b"turn_aborted", b"model_reroute"
+            b"task_started", b"token_count", b"task_complete", b"turn_aborted", b"model_reroute", b"context_compacted"
         ):
             return
         try:
@@ -151,6 +200,9 @@ class Session:
         event = data.get("type") if kind=="event_msg" else None
         if data.get("turn_id") is not None and not isinstance(data["turn_id"], str):
             raise ValueError("invalid turn identifier")
+        if kind == "compacted" or event == "context_compacted":
+            self.record_compaction(at, kind, data)
+            return
         if event in ("task_complete", "turn_aborted"):
             turn = data.get("turn_id") or self.turn
             self.completions[turn] = at
@@ -198,6 +250,8 @@ class Session:
         self.seen.append(response)
         if data.get("turn_id") != self.turn:
             self.begin_turn(data.get("turn_id"), None)
+        if count or (type(usage.get("input_tokens")) is int and usage["input_tokens"] > 0):
+            self.last_usage = max(self.last_usage or 0, at)
         if count:
             self.last_output = max(self.last_output or 0,at)
         self.activities.clear()
@@ -257,7 +311,7 @@ class Session:
             if (opened.st_dev, opened.st_ino) != version.identity or opened.st_size < size:
                 raise OSError("session log changed before opening")
             if not self.offset and not full:
-                position = tail_start(stream, size, (now if now is not None else time.time()) - 60)
+                position = tail_start(stream, size, (now if now is not None else time.time()) - COMPACTION_WINDOW)
                 if position:
                     stream.seek(position)
                     stream.readline()  # Align to the next full line.
@@ -371,6 +425,7 @@ class Monitor:
             if isinstance(cwd,str) and cwd not in projects:
                 projects[cwd] = Path(cwd).name
             session.project = projects.get(cwd,"")
+            session.workspace = Path(cwd) if isinstance(cwd, str) and cwd else None
             sessions[thread] = session
         for failure in read_changed(pending,now):
             if failure:

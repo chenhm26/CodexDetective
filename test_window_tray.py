@@ -64,9 +64,9 @@ def check_visible_form():
     import clr
     clr.AddReference('System.Windows.Forms')
     clr.AddReference('System.Drawing')
-    from System.Drawing import Size
-    from System.Windows.Forms import Application, Form, FormWindowState
-    from window_frame import install_frame, post_command
+    from System.Drawing import Point, Size
+    from System.Windows.Forms import Application, Form, FormWindowState, Screen
+    from window_frame import install_frame, pointer_over, post_command
     with TemporaryDirectory() as path:
         prefs = Preferences(Path(path))
         form = Form()
@@ -89,6 +89,14 @@ def check_visible_form():
             command('window.close')
             tray.choose('tray', None)
             assert form.Visible and form.Size == Size(352, 181)
+            area = Screen.FromControl(form).WorkingArea
+            assert (form.Right, form.Bottom) == (area.Right - 18, area.Bottom - 18)
+            moved = Point(area.Left + 62, area.Top + 75)
+            form.Location = moved
+            tray.set_compact(False)
+            assert form.WindowState == FormWindowState.Maximized
+            tray.set_compact(True)
+            assert form.Location == moved, form.Bounds
             command('window.toggle')
             assert form.WindowState == FormWindowState.Normal
             command('window.minimize')
@@ -108,6 +116,8 @@ def check_visible_form():
                 user.WindowFromPoint.restype = wintypes.HWND
                 return user.WindowFromPoint(wintypes.POINT(form.Left+x, form.Top+y)) == hwnd
             assert hit(92, 100) and not hit(4, 4) and hit(24, 62)
+            assert pointer_over(hwnd, wintypes.POINT(form.Left+92, form.Top+100))
+            assert not pointer_over(hwnd, wintypes.POINT(form.Left+4, form.Top+4))
             tray.set_outline('')
             assert hit(4, 4)
             tray.set_outline(OUTLINE)
@@ -129,6 +139,8 @@ def check_visible_form():
             assert not user.GetWindowLongW(wintypes.HWND(hwnd), -20) & 0x8
             pin.PerformClick()
             assert user.GetWindowLongW(wintypes.HWND(hwnd), -20) & 0x8
+            lens_position = Point(area.Left + 187, area.Top + 132)
+            form.Location = lens_position
             command('window.close')
             assert not form.Visible and tray.icon.Visible
             tray.show_main()
@@ -144,6 +156,7 @@ def check_visible_form():
             tray.change_transparency(0)
             tray.set_compact(True)
             Application.DoEvents()
+            assert form.Location == lens_position, form.Bounds
             assert user.GetWindowLongW(wintypes.HWND(hwnd), -20) & 0x8
             form.Text = "Updated title"
             assert not user.GetWindowLongW(wintypes.HWND(hwnd), -16) & 0x00c40000
@@ -202,6 +215,27 @@ class TrayWindowTests(unittest.TestCase):
                         'from test_window_tray import check_visible_form; check_visible_form()'],
                        cwd=Path(__file__).parent, check=True, timeout=15,
                        creationflags=subprocess.CREATE_NO_WINDOW)
+
+    def test_drag_region_hover_only_reports_changes_in_a_visible_mini(self):
+        self.tray.framed = True
+        self.tray.show_mini()
+        self.send.reset_mock()
+        with patch('window_tray.pointer_over', return_value=True) as over:
+            self.tray.sync_hover()
+            over.assert_not_called()
+            with patch.object(self.tray, 'form', Mock(Visible=True)):
+                self.tray.sync_hover()
+                self.tray.sync_hover()
+                self.send.assert_called_once_with({'miniHover': True})
+                over.return_value = False
+                self.tray.sync_hover()
+                self.tray.sync_hover()
+                self.send.assert_called_with({'miniHover': False})
+                self.assertEqual(self.send.call_count, 2)
+            self.tray.set_compact(False)
+            over.reset_mock()
+            self.tray.sync_hover()
+            over.assert_not_called()
 
     def test_lens_removes_caption_and_sizing_frame_from_the_same_native_window(self):
         from window_frame import install_frame
@@ -384,6 +418,23 @@ class TrayWindowTests(unittest.TestCase):
         self.assertEqual(self.form.Opacity, 1)
         self.assertEqual(ctypes.windll.user32.GetWindowLongW(hwnd, -20) & 0x40080, 0x80)
 
+    def test_mini_and_main_remember_their_own_last_position_across_page_and_tray_switches(self):
+        from System.Drawing import Point
+        from System.Windows.Forms import Screen
+        area = Screen.PrimaryScreen.WorkingArea
+        for offset in (40, 105):
+            main = Point(area.Left + offset, area.Top + 50)
+            self.form.Location = main
+            self.tray.show_mini()
+            mini = Point(area.Left + offset, area.Top + offset)
+            self.form.Location = mini
+            self.tray.set_compact(False)
+            self.assertEqual(self.form.Location, main)
+            self.tray.show_main()
+            self.tray.set_compact(True)
+            self.assertEqual(self.form.Location, mini)
+            self.tray.show_main()
+
     def test_switching_size_keeps_the_dragged_corner_and_restores_main_and_saved_choice(self):
         from System.Drawing import Rectangle, Size
         from window_frame import install_frame
@@ -409,6 +460,7 @@ class TrayWindowTests(unittest.TestCase):
         self.assertEqual((self.form.Bounds, self.form.MinimumSize), main)
         self.assertTrue(self.closing())
         self.assertEqual(self.form.Size, Size(184, 216))
+        self.assertEqual((self.form.Right, self.form.Bottom), corner)
         items["显示悬浮窗"].PerformClick()
         self.assertEqual(self.form.Size, Size(184, 216))
         self.tray.save_preferences(self.prefs.with_mini_setting('miniSize', 'standard'))
@@ -417,6 +469,60 @@ class TrayWindowTests(unittest.TestCase):
         self.assertEqual(self.form.Opacity, .8)
         self.tray.show_main()
         self.assertEqual((self.form.Bounds, self.form.MinimumSize), main)
+
+    @patch('window_tray.set_lens_alpha', return_value=True)
+    def test_instruments_keep_their_own_outlines_and_reopen_from_tray(self, alpha):
+        from System.Drawing import Size
+        from window_frame import install_frame
+        frame = install_frame(self.form.Handle.ToInt64(), 4)
+        self.tray.framed = True
+        self.tray.save_preferences(dict(self.value, miniSize="cloud", miniTransparency=20, miniPinned=False))
+        self.tray.show_mini()
+        self.tray.set_outline(OUTLINE)
+        corner = self.form.Right, self.form.Bottom
+        self.tray.save_preferences(self.prefs.with_mini_setting("miniSize", "tech"))
+        self.assertIsNone(self.form.Region)
+        self.assertEqual(self.browser.DefaultBackgroundColor.A, 0)
+        self.assertEqual((self.form.Right, self.form.Bottom), corner)
+        self.assertEqual(self.form.MinimumSize, Size(240, 104))
+        self.assertEqual(self.form.ClientSize, Size(280, 116))
+        self.tray.set_outline(OUTLINE)
+        self.assertTrue(self.form.Region.IsVisible(25, 56))
+        self.tray.save_preferences(self.prefs.with_mini_setting("miniSize", "dial"))
+        self.assertIsNone(self.form.Region)
+        self.assertEqual(self.form.MinimumSize, Size(200, 190))
+        self.assertEqual((self.form.Right, self.form.Bottom), corner)
+        self.tray.set_outline(OUTLINE)
+        self.assertTrue(self.form.Region.IsVisible(19, 106))
+        self.tray.show_main()
+        self.assertIsNone(self.form.Region)
+        self.assertEqual(self.browser.DefaultBackgroundColor.A, 255)
+        self.tray.show_mini()
+        self.assertEqual(self.form.ClientSize, Size(224, 212))
+        self.assertFalse(self.form.TopMost)
+        self.assertEqual(self.form.Opacity, .8)
+
+    @patch('window_tray.set_lens_alpha', return_value=True)
+    def test_cloud_has_its_own_landscape_region_and_clears_it_before_lens(self, alpha):
+        from System.Drawing import Size
+        from window_frame import install_frame
+        frame = install_frame(self.form.Handle.ToInt64(), 4)
+        self.tray.framed = True
+        self.tray.save_preferences(self.prefs.with_mini_setting('miniSize', 'cloud'))
+        self.tray.show_mini()
+        self.assertEqual(self.form.Size, Size(342, 228))
+        self.assertEqual(self.form.MinimumSize, Size(288, 192))
+        self.assertEqual(self.browser.DefaultBackgroundColor.A, 0)
+        self.tray.set_outline(OUTLINE)
+        self.assertTrue(self.form.Region.IsVisible(40, 113))
+        self.form.Size = Size(500, 228)
+        self.assertFalse(self.form.Region.IsVisible(40, 113))
+        self.assertTrue(self.form.Region.IsVisible(120, 113))
+        self.tray.save_preferences(self.prefs.with_mini_setting('miniSize', 'small'))
+        self.assertIsNone(self.form.Region)
+        self.assertEqual(self.form.Size, Size(184, 216))
+        self.tray.show_main()
+        self.assertEqual(self.browser.DefaultBackgroundColor.A, 255)
 
     @patch('window_tray.set_lens_alpha', return_value=True)
     def test_lens_alone_composes_transparent_edges_and_restores_the_main_background(self, alpha):

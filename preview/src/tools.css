@@ -215,9 +215,14 @@ body:has(.toolbox[open]) { overflow:hidden; }
 header .desktop-tools .new-version { color:var(--accent); }
 .software-update { border-top:1px solid var(--line); margin-top:12px; padding-top:6px; font-size:14px; }
 .toolbox>.software-update { border:0; margin:0; padding:0; }
-.version-line,.update-links { display:flex; align-items:center; gap:4px 14px; flex-wrap:wrap; }
+.version-line { display:flex; align-items:center; gap:4px 14px; flex-wrap:wrap; }
 .version-line { justify-content:space-between; color:var(--muted); font-size:13px; }
 .software-update [role=status] { color:var(--text); line-height:1.55; overflow-wrap:anywhere; }
+.software-update [role=status]:not(:empty) { margin-top:10px; }
+.software-update [role=status] strong { font-size:17px; color:var(--ink); }
+.software-update .progressbar { margin-block:10px; --f7-progressbar-progress-color:var(--accent); }
+.software-update .tool-actions button { min-height:44px; }
+@media (prefers-reduced-motion:reduce) { .software-update .progressbar span { transition:none; } }
 .software-update .button {
   --f7-button-text-color:var(--accent);
   width:auto; min-height:40px; padding:0 2px; font-size:14px; color:var(--accent);

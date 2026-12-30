@@ -16,6 +16,23 @@ def reading(at, start, used, scope="account", short=None):
 
 
 class CycleTests(unittest.TestCase):
+    def test_new_week_is_dated_by_first_report_even_after_late_replies(self):
+        history = {30:reading(30,0,25), 905:reading(905,900,5), 906:reading(906,0,90)}
+        for at, start, confirmed in [(907,902,905), (990,985,990), (WEEK+1000,WEEK+985,WEEK+1000)]:
+            history[at] = reading(at,start,10)
+            report = current_report(history)
+            self.assertEqual(report["weekConfirmedAt"],confirmed)
+        self.assertNotIn("earlyAt",report)
+
+    def test_a_first_week_jitter_percentage_correction_or_owner_change_is_not_a_reset(self):
+        for before, after in [
+            (reading(30,0,99),reading(500,5,2)),
+            (reading(30,0,99),reading(500,400,1,"other")),
+            (reading(30,0,99,None),reading(500,400,1,None)),
+            (reading(30,0,99),dict(reading(500,400,1),plan="plus")),
+        ]:
+            self.assertNotIn("weekConfirmedAt",current_report({30:before,500:after}))
+
     def test_repeating_readings_keep_the_latest_stamp_without_replaying_the_week(self):
         meter = MeterHistory()
         for t,n in [(1,0),(2,3),(3,8)]:

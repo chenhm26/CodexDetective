@@ -7,6 +7,10 @@ import { Mascot, TaskName } from './Instrument.jsx'
 import { PeakButton, peakHint } from './Leaderboard.jsx'
 import { SpeedDigits } from './MotionUI.jsx'
 import { LensView, useLensRecord } from './LensView.jsx'
+import { StyleButton, StylePicker, useMiniTools } from './MiniStyles.jsx'
+import { InstrumentView } from './InstrumentView.jsx'
+import { CloudView } from './cloud/CloudView.jsx'
+import { WeekSun } from './WeekSun.jsx'
 import { useModal } from './Dialog.jsx'
 import { scaleFor } from './motion.mjs'
 import { miniNotice, categories, freshMeter, quotaLow } from './alerts.mjs'
@@ -31,7 +35,7 @@ function useSmallLayout(initial){
   return [root,small]
 }
 
-function MiniDial({rate,combined,paused,stale}){
+function MiniDial({rate,combined,paused,stale,weekReset}){
   const maximum=scaleFor(rate??0)
   const label=rate==null?'暂无速度读数':'近 60 秒 '+formatSpeed(rate)+' tok/s，量程 '+maximum+' tok/s'
   return <div className="mini-dial" title={label}>
@@ -41,6 +45,7 @@ function MiniDial({rate,combined,paused,stale}){
       aria-label="近 60 秒输出速度" aria-valuetext={label}
       aria-valuenow={rate??undefined} aria-valuemin={0} aria-valuemax={maximum}/>
     <Mascot {...{rate,combined,paused,stale}}/>
+    {weekReset&&<WeekSun reset={weekReset}/>}
   </div>
 }
 
@@ -63,12 +68,12 @@ function MiniQuota({table,prefs,small}){
   </span>
 }
 
-function MiniPin({center}){
+function MiniPin({center,cloud=false,instrument=false}){
   const pinned=center.prefs.miniPinned!==false
-  return <button type="button" className="mini-pin" aria-label="悬浮窗始终置顶" aria-pressed={pinned}
+  return <button type="button" className={cloud?'mini-pin cloud-pin':'mini-pin'} aria-label="悬浮窗始终置顶" aria-pressed={pinned}
     title={center.desktop?(pinned?'取消悬浮窗置顶':'将悬浮窗置顶'):'预览悬浮窗置顶开关，置顶在桌面版生效'}
     onClick={()=>center.updatePrefs({miniPinned:!pinned})}>
-    {pinned?<Pin/>:<PinOff/>}
+    {pinned||instrument?<Pin fill={pinned&&cloud?'currentColor':'none'}/>:<PinOff/>}
   </button>
 }
 
@@ -139,10 +144,11 @@ function MiniTasks({table,pins,following,choose,close,controls,small,combined,re
   return <section className="mini-inbox mini-tasks" aria-label="切换任务">
     <div className="mini-bar">
       <button onClick={close} aria-label="返回速度"><ArrowLeft/></button>
+      {/* Keep the task list next in keyboard order after search. */}
+      {controls}
       <label><Search/><input type="search" aria-label="搜索可切换的任务" autoFocus
         value={query} onChange={e=>setQuery(e.target.value)} placeholder={small?'搜索':'任务、项目、设备'}/></label>
       <span role="status">{table.filtered?'筛选内 ':''}{rows.length} 项</span>
-      {controls}
     </div>
     <div className="mini-feed" key={query}>
       {small&&!query.trim()&&<div className="mini-choices">
@@ -175,7 +181,39 @@ function MiniTasks({table,pins,following,choose,close,controls,small,combined,re
   </section>
 }
 
-export function MiniView({table,combined,setCombined,paused,center,restore,followFromMini,busy,error,closeWindow,updateVersion}){
+function CloudMini({table,center,controls,restore,busy,rate,paused,record,source,detail,switcher,bell,
+  showTasks,open,updateVersion,styleButton,includeTools,frame}){
+  const {prefs,count,muted,error,weekReset}=center
+  const {items,dismiss,bindings}=useAlertBanner(center,bell)
+  const notice=miniNotice(items,table.failed)
+  const m=table.meter
+  const fresh=freshMeter(m,table.time)
+  const value=Number.isFinite(m?.used)?Number((100-m.used).toFixed(1))+'%':''
+  const period=value?windowName(m.minutes):''
+  const quota=table.failed?'等待重连':!value?'暂无额度':!fresh?'上次 '+value:
+    (m.minutes===10080?'周余':period.replace(' 小时','h').replace(' 分钟','m'))+' '+value
+  const hint=[source,detail,'近 60 秒 '+formatSpeed(rate)+' tok/s',quota].filter(Boolean).join(' · ')
+  const Signal=error?CircleAlert:muted?BellOff:Bell
+  const label=error?'查看错误':count?'查看 '+count+' 条提醒':'查看提醒与设置'
+  return <CloudView {...{rate,record,weekReset,paused,switcher,hint,includeTools}} showSpeed={showTasks}
+    bridge={frame}
+    tools={{styleButton,controls,busy,restore:()=>restore(null)}}>
+    {notice?<div className="cloud-notice" role="status" {...bindings}>
+      <button type="button" title={notice.title+' · '+notice.detail} onClick={open}><span>{notice.title}</span></button>
+      <button type="button" aria-label="收起悬浮窗提示" title="收起提示，保留提醒" onClick={dismiss}><X/></button>
+    </div>:<span className="cloud-quota" data-long={quota.length>7||undefined}
+      data-low={table.failed||quotaLow(m,table.time,prefs)||undefined}
+      title={value&&!table.failed?(fresh?'':'上次')+period+'余 '+value:quota}>{quota}</span>}
+    <button ref={bell} className="cloud-bell" type="button" aria-label={label} title={error||label} onClick={open}>
+      <Signal/>{count>0&&<span className="cloud-unread"/>}
+    </button>
+    <MiniPin center={center} cloud/>
+    {!notice&&updateVersion&&<button type="button" className="cloud-update" disabled={busy} onClick={()=>restore('update')}
+      title={'查看新版本 '+updateVersion} aria-label={'查看新版本 '+updateVersion}><CircleArrowDown/></button>}
+  </CloudView>
+}
+
+export function MiniView({table,combined,setCombined,paused,center,restore,followFromMini,busy,error,frame,closeWindow,updateVersion}){
   const [watched,setWatched]=useState(()=>taskIdentity(table.selected))
   const selected=displayedTask(table.rows,table.allRows,table.selected,watched)
   const name=sessionLabel(selected)??'暂无会话'
@@ -185,14 +223,20 @@ export function MiniView({table,combined,setCombined,paused,center,restore,follo
   const raw=combined?table.speeds.total:selected?.rate
   const rate=table.failed||!Number.isFinite(raw)?null:Number(formatSpeed(raw))
   const {pending:items,prefs}=center
-  const [root,small]=useSmallLayout(prefs.miniSize==='small')
+  const instrument=prefs.miniSize==='tech'||prefs.miniSize==='dial'
+  const [root,compact]=useSmallLayout(prefs.miniSize==='small')
+  const small=compact||instrument
   const [panel,setPanel]=useState(null)
+  const {bindings,includeTools}=useMiniTools(frame,instrument&&!panel)
   const lens=prefs.miniSize==='small'
-  const controls=closeWindow&&<button type="button" className="mini-close" aria-label="关闭悬浮窗"
-    title={center.desktop?'收起到托盘，继续监控':'关闭悬浮窗'} onClick={closeWindow}><X/></button>
+  const cloud=prefs.miniSize==='cloud'
+  const styleRef=useRef(null)
+  const styleButton=<StyleButton buttonRef={styleRef} open={()=>setPanel('styles')}/>
+  const controls=<button type="button" className="mini-close" aria-label="关闭悬浮窗"
+    title={frame?'收起到托盘，继续监控':'关闭悬浮窗'} onClick={closeWindow}><X/></button>
   const scope=combined?(table.filtered?'filter':'all'):'task:'+selected?.key
   const task=!combined&&selected?.peak
-  const record=useLensRecord(lens&&!panel,scope,rate,combined?table.peaks:
+  const record=useLensRecord((lens||cloud)&&!panel,scope,rate,combined?table.peaks:
     {task:task?.speed,storageError:table.peaks?.singleError})
   const back=useRef(null),bell=useRef(null),switcher=useRef(null),previous=useRef(null)
   const close=()=>setPanel(null)
@@ -205,7 +249,7 @@ export function MiniView({table,combined,setCombined,paused,center,restore,follo
   }
   useLayoutEffect(()=>{
     if(panel==='inbox') back.current?.focus()
-    else if(!panel&&previous.current) (previous.current==='tasks'?switcher:bell).current?.focus()
+    else if(!panel&&previous.current) ({tasks:switcher,inbox:bell,styles:styleRef})[previous.current].current?.focus()
     previous.current=panel
   },[panel])
   const Scope=combined?Layers:Crosshair
@@ -213,15 +257,17 @@ export function MiniView({table,combined,setCombined,paused,center,restore,follo
   const source=[!combined&&selected?.project,caption,peakHint(task)].filter(Boolean).join(' · ')
   const detail=combined?(table.speeds.count?table.speeds.count+' 个可测':table.rows.length?'暂无可测会话':'暂无会话'):
     selected?taskDetail(selected,table.time):'暂无会话'
-  return <main ref={root} className="mini" data-small={small||undefined} aria-label="悬浮窗" data-still={paused||undefined}
-    data-lens={lens&&!panel||undefined} data-lens-panel={lens&&panel||undefined}
+  return <main {...bindings} ref={root} className="mini" data-small={small||undefined} aria-label="悬浮窗" data-still={paused||undefined}
+    data-instrument={instrument&&!panel?prefs.miniSize:undefined}
+    data-lens={lens&&!panel||undefined} data-cloud={cloud&&!panel||undefined} data-lens-panel={lens&&panel||undefined}
     onKeyDown={e=>{
       if(e.key==='Escape'&&panel&&!e.nativeEvent.isComposing){
         e.preventDefault()
         close()
       }
     }}>
-    {panel==='tasks'?<MiniTasks table={table} following={combined?null:selected?.key} pins={prefs.pins} desktop={center.desktop}
+    {panel==='styles'?<StylePicker active={prefs.miniSize} weekReset={center.weekReset} choose={miniSize=>{center.updatePrefs({miniSize});close()}}
+      {...{close,controls}}/>:panel==='tasks'?<MiniTasks table={table} following={combined?null:selected?.key} pins={prefs.pins} desktop={center.desktop}
       small={small||lens} {...{choose,close,controls,combined,restore,busy}}/>:panel==='inbox'?<section className="mini-inbox" aria-label="悬浮窗提醒">
       <div className="mini-bar">
         <button ref={back} onClick={close} aria-label="返回速度" title="返回速度"><ArrowLeft/><span>返回速度</span></button>
@@ -233,8 +279,12 @@ export function MiniView({table,combined,setCombined,paused,center,restore,follo
         {center.error&&<div className="warning" role="alert">{center.error}</div>}
         {items.length?<AlertList items={items} jump={restore} pins={prefs.pins} compact group/>:<p>{table.failed?'已断开，等待重连':'暂无待查看的提醒'}</p>}
       </div>
-    </section>:lens?<LensView {...{table,center,controls,restore,busy,rate,paused,caption,source,detail,
-      record,combined,switcher,bell,updateVersion}} pin={<MiniPin center={center}/>}
+    </section>:instrument?<InstrumentView {...{table,center,controls,restore,busy,rate,paused,source,detail,
+      switcher,bell,updateVersion,styleButton,includeTools,frame}} pin={<MiniPin center={center} instrument/>}
+      showTasks={()=>setPanel('tasks')} open={()=>setPanel('inbox')}/>:cloud?<CloudMini {...{table,center,controls,restore,busy,rate,paused,source,detail,
+      record,switcher,bell,updateVersion,styleButton,includeTools,frame}} showTasks={()=>setPanel('tasks')} open={()=>setPanel('inbox')}/>
+      :lens?<LensView {...{table,center,controls,restore,busy,rate,paused,caption,source,detail,
+      record,combined,switcher,bell,updateVersion,styleButton,includeTools,frame}} pin={<MiniPin center={center}/>}
       showTasks={()=>setPanel('tasks')} open={()=>setPanel('inbox')}/>:<>
       <div className="mini-bar">
         {!small&&<button className="mini-scope-toggle" title={source+' · '+action}
@@ -247,6 +297,7 @@ export function MiniView({table,combined,setCombined,paused,center,restore,follo
           aria-description={small?source:undefined} title={small?source+' · 换任务':'换任务'}>
           {small?<><TaskName name={caption}/><ChevronDown/></>:<><List/><span>换任务</span></>}
         </button>
+        {styleButton}
         <button className="restore" title="返回主窗口" aria-label="返回主窗口"
           disabled={busy} onClick={()=>restore(null)}><ArrowLeft/></button>
         {controls}
@@ -262,9 +313,10 @@ export function MiniView({table,combined,setCombined,paused,center,restore,follo
         </div>
         {!small&&status}
       </div>
-      <MiniDial {...{rate,combined,paused}} stale={table.failed}/>
+      <MiniDial {...{rate,combined,paused}} stale={table.failed} weekReset={center.weekReset}/>
       <MiniFooter {...{table,center,bell,updateVersion,restore,busy,small,status}} open={()=>setPanel('inbox')}/>
     </>}
+    {panel&&panel!=='styles'&&center.weekReset&&<WeekSun reset={center.weekReset}/>}
     {error&&<div className="mini-error" role="alert">{error}</div>}
   </main>
 }
@@ -274,12 +326,13 @@ export function MiniPreview(props){
   const ref=useModal()
   const {miniSize,miniTransparency=0}=props.center.prefs
   useLayoutEffect(()=>{
-    if(miniSize==='small') ref.current.focus({preventScroll:true})
+    if(miniSize&&miniSize!=='standard'&&!document.activeElement?.matches('.mini-style'))
+      ref.current.focus({preventScroll:true})
   },[miniSize,ref])
   const origin=useRef(null)
   function begin(event){
     if(event.button!==0||!event.isPrimary||event.target.closest('button,input,label')) return
-    if(!event.target.closest('.mini-bar,.mini-reading,.mini-dial,.lens')) return
+    if(!event.target.closest('.mini-bar,.mini-reading,.mini-dial,.lens,.cloud-window,.instrument-face')) return
     const el=event.currentTarget
     const rect=el.getBoundingClientRect()
     origin.current={dx:event.clientX-rect.left,dy:event.clientY-rect.top}
@@ -295,6 +348,6 @@ export function MiniPreview(props){
     data-size={miniSize} style={{opacity:(100-miniTransparency)/100}}
     onCancel={event=>{event.preventDefault();props.restore(null)}}
     onPointerDown={begin} onPointerMove={move} onLostPointerCapture={()=>{origin.current=null}}>
-    <MiniView {...props}/>
+    <MiniView {...props} closeWindow={()=>props.restore(null)}/>
   </dialog>
 }

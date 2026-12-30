@@ -3,7 +3,8 @@ import { BellRing, ChevronRight, Wallet } from 'lucide-react'
 import { Segments } from './Controls.jsx'
 import { clock, count } from './sessions.mjs'
 import { dayLabel } from './history.mjs'
-import { budgets, checked, costs, cycleStatus, project, rates, weeklyTokens, windowName } from './quota.mjs'
+import { budgets, costs, currentEdition, cycleStatus, editions, formatUSD, project, rateBreakdown,
+  resetRemaining, sources, weeklyTokens, windowName } from './quota.mjs'
 import { Fee } from './Fee.jsx'
 import './quota.css'
 import { monthlyMeter } from './subscription.mjs'
@@ -13,6 +14,7 @@ import { freshMeter, quotaLow } from './alerts.mjs'
 
 const planName = (plan,suffix='') => plan ? plan[0].toUpperCase()+plan.slice(1).replaceAll('_',' ')+suffix : '套餐未知'
 const timestamp = at => dayLabel(new Date(at*1000)).slice(5)+' '+clock(at).slice(0,5)
+const localDate = at => dayLabel(new Date(at*1000))+' '+clock(at)
 const pct = n => Number(n.toFixed(2))+'%'
 const decimal = n => Number.isFinite(n)?n.toLocaleString('zh-CN',{maximumFractionDigits:2}):'—'
 const usd = n => Number.isFinite(n)?(n>0&&n<.01?'< $0.01':'$'+n.toLocaleString('en-US',{
@@ -113,32 +115,46 @@ function duration(seconds) {
   return [days&&days+'天',hours&&hours+'小时',!days&&minutes%60&&minutes%60+'分钟'].filter(Boolean).join(' ')
 }
 
+function ResetRemaining({cycle,now}) {
+  const remaining=resetRemaining(cycle,now)
+  if(remaining===null) {
+    let hint='没有重置前的周额度记录'
+    if(cycle.end>now) hint='本周期还未结束'
+    else if(!cycle.early&&cycle.end<cycle.reset) hint='账号或套餐发生变化'
+    return <td data-label="重置前剩余" className="muted" title={hint}>—</td>
+  }
+  const at=cycle.remainingReportedAt
+  const hint=Number.isFinite(at)?'最后一次周额度回报时间为 '+localDate(at):undefined
+  return <td data-label="重置前剩余" className="reset-remaining" title={hint}>
+    {remaining>0&&remaining<.01?'<0.01%':pct(remaining)}</td>
+}
+
 export function WeeklyUsage({cycles,now}) {
   const [daily,setDaily]=useState(false)
   return <section className="weekly-usage" aria-label="周额度周期">
     <div className="weekly-heading">
       <h3>周额度周期</h3>
-      <span>按实际重置分段 · 本机与远程实测</span>
+      <span>余量取自重置前最后一次本机回报</span>
       {!!cycles.length&&<Segments label="统计方式" value={daily} onChange={setDaily}
         options={[[false,'总量'],[true,'按使用日平均']]}/>}
     </div>
     {!cycles.length?<p className="quota-hint">等待 Codex 回报周额度，收到后自动记录本周期用量。</p>:
       <><table className="weeks">
-        <thead><tr>{['周期开始','结束 / 预计重置','批次','输入 tokens','缓存读取','输出 tokens','总 tokens','API 等值 USD']
-          .map(h=><th key={h}>{h}</th>)}</tr></thead>
+        <thead><tr>{['周期开始','结束 / 预计重置','重置前剩余','批次','输入 tokens','缓存读取','输出 tokens','总 tokens','API 等值 USD']
+          .map(h=><th key={h} scope="col">{h}</th>)}</tr></thead>
         <tbody>{cycles.map(c=>{
           const status=cycleStatus(c,now)
           const active=status==='进行中'
           const average=value=>daily?(c.usageDays&&Number.isFinite(value)?value/c.usageDays:null):value
           const number=value=>decimal(average(value))
           const span=duration(Math.min(now,c.end)-c.start)
-          const stamp=t=>dayLabel(new Date(t*1000))+' '+clock(t)
           return <tr key={c.start} className={active?'current-week':''}>
-            <td data-label="开始" title={stamp(c.start)}>{timestamp(c.start)}
+            <td data-label="开始" title={localDate(c.start)}>{timestamp(c.start)}
               <span className={active?'good':'cycle-state'}>{status}</span></td>
-            <td data-label={active?'预计重置':'结束'} title={stamp(c.end)}>{timestamp(c.end)}
+            <td data-label={active?'预计重置':'结束'} title={localDate(c.end)}>{timestamp(c.end)}
               <span className="cycle-state">{active?'已过 ':'共 '}{span}</span>
               {daily&&<span className="cycle-state">{c.usageDays?'使用 '+c.usageDays+' 天':'无天数记录'}</span>}</td>
+            <ResetRemaining cycle={c} now={now}/>
             <td data-label="批次">{number(c.count)}</td>
             <td data-label="输入">{c.accounted<c.count&&average(c.inputs)!=null?'≥ ':''}{number(c.inputs)}</td>
             <td data-label="缓存读取">{number(c.cached)}</td>
@@ -150,12 +166,36 @@ export function WeeklyUsage({cycles,now}) {
           </tr>
         })}</tbody>
       </table>
-      <p className="quota-hint">{daily&&'各列按本周期有记录的本地日期数平均。无天数记录时不计算。'}仅汇总本机与远程可读批次。总量为输入加输出，缓存已含在输入中。≥ 表示已知下限。时长按周额度回报推算。导出保留所有周期总量。</p></>}
+      <p className="quota-hint">回报后若继续使用，实际剩余可能更少。{daily&&'批次、用量和费用按有记录的本地日期数平均。'}
+        汇总本机与远程已读批次。输入已含缓存，总量为输入加输出。≥ 表示下限。时长按回报推算。导出保留整期总量。</p></>}
   </section>
 }
 
-function ProjectionTable({period,budget}) {
-  const rows=project(period,budget)
+const versions=[...editions.values()].reverse()
+
+function SampleRates({period,mode,change,disabled}){
+  return <>
+    <label className="rate-picker">样本费率
+      <select aria-label="样本费率" value={mode} onChange={event=>change(event.target.value)} disabled={disabled}>
+        <option value="current">按现价 · {currentEdition.id}</option>
+        <option value="history">按当时费率</option>
+        {versions.slice(1).map(e=><option key={e.id} value={e.id}>统一按 {e.id} 版</option>)}
+      </select>
+    </label>
+    {!disabled&&mode!=='current'&&<p className="quota-hint">
+      {mode==='history'?'按侦探姬采用各版费率的时间逐批计算。早于首版的用量不估价。':'所有样本按所选版本重新计价。'}
+      剩余额度始终按现价预测，历史记录保持不变。</p>}
+    {!disabled&&mode==='history'&&period.length>0&&<ul className="rate-batches" aria-label="各版费率的样本金额">
+      {rateBreakdown(period).map(r=><li key={r.id??'unknown'}>
+        <span>{editions.has(r.id)?r.id+' 版':'缺少历史费率'}</span>
+        <span>{count(r.count)} 批</span><span>{formatUSD(r.usd)}</span><span>{decimal(r.credits)} 积分</span>
+      </li>)}
+    </ul>}
+  </>
+}
+
+function ProjectionTable({period,budget,mode}) {
+  const rows=project(period,budget,mode)
   return <table className="projections">
     <thead><tr>{['假设全部使用','预计可跑批次','预计可输出 tokens','剩余 API 等值','样本 API 等值','样本积分'].map(x=>
       <th key={x} scope="col">{x}</th>)}</tr></thead>
@@ -171,6 +211,8 @@ function ProjectionTable({period,budget}) {
 }
 
 function Method({meter}) {
+  const [selection,select]=useState(currentEdition.id)
+  const version=editions.get(selection)
   return <details className="quota-method">
     <summary>换算方法与费率</summary>
     {meter?.delta>0 && <p>从 {timestamp(meter.start)} 到 {timestamp(meter.end)} 共记录 {count(meter.total)} 批，
@@ -183,12 +225,18 @@ function Method({meter}) {
       一条消息可触发多批请求。假设任务规模和缓存命中情况不变，实际结果会受其他设备、共享用量、速度模式和重置影响。</p>
     <p>在短上下文标准价格下，表中模型的积分与 API 单价比例相同，所以剩余 API 等值可能相同。
       模型越便宜，同一份额度可支持的批数和输出量越多。套餐和积分无法转成 API 余额。</p>
-    <p>按请求模型和标准速度估算。输入已含缓存，输出已含推理。单批输入超过 272,000 tokens 时整批套用长上下文 API 价格。
+    <label className="rate-picker">查看费率版本
+      <select aria-label="查看费率版本" value={selection} onChange={event=>select(event.target.value)}>
+        {versions.map(e=><option key={e.id} value={e.id}>{e.id}</option>)}
+      </select>
+    </label>
+    <p>侦探姬从本地时间 {localDate(version.start)} 起采用这版费率。官方调价时间可能不同。</p>
+    <p>按请求模型和标准速度估算。输入已含缓存，输出已含推理。单批输入超过 {count(version.standardLimit)} tokens 时整批套用长上下文 API 价格。
       API 写入按 30 分钟计价，订阅积分对写入按普通输入计。未计工具费或优惠。API 等值仅用于对比。</p>
-    <p>每百万 tokens 的费率按普通输入、缓存读取、输出、30 分钟写入排列。价格核对日期为 {checked}。
-      <a href="https://learn.chatgpt.com/docs/pricing" target="_blank" rel="noreferrer">Codex 积分</a>
-      <a href="https://developers.openai.com/api/docs/pricing/" target="_blank" rel="noreferrer">API 定价</a></p>
-    <div className="rate-list">{[...rates].map(([model,r])=><div key={model}>
+    <p>每百万 tokens 的费率按普通输入、缓存读取、输出、30 分钟写入排列。价格核对日期为 {version.checked}。
+      <a href={sources.credits} target="_blank" rel="noreferrer">Codex 积分</a>
+      <a href={sources.api} target="_blank" rel="noreferrer">API 定价</a></p>
+    <div className="rate-list">{Object.entries(version.models).map(([model,r])=><div key={model}>
       <b>{model}</b><span>积分 {r.credits.join(' / ')}</span>
       <span>短上下文 $ {r.short.join(' / ')}</span>
       <span>长上下文 $ {r.long.join(' / ')}</span>
@@ -196,10 +244,11 @@ function Method({meter}) {
   </details>
 }
 
-export function QuotaView({data,live,failed,children,now,prefs}) {
+export function QuotaView({data,live,failed,children,now,prefs,rateMode,setRateMode}) {
   const [source,setSource]=useState('included')
   const {period=[],report,remoteCount=0,unverified=0,remoteIncomplete}=data.quota??{}
-  const actual=costs(period)
+  const incompatible=data.quota?.tariff!==currentEdition.id
+  const actual=costs(period,null,rateMode)
   const budget=budgets(report)[source]
   const stale=failed || (report && live && data.synced-report.at>900)
   const missing=data.total.count-actual.count
@@ -209,17 +258,21 @@ export function QuotaView({data,live,failed,children,now,prefs}) {
     {children}
     {report?.since && <p className="quota-hint">检测到账号变化，仅使用 {timestamp(report.since)} 起的当前账号样本。</p>}
     {stale && !failed && <p className="notice">额度已超过 15 分钟没有更新，以下估算按上次回报计算。</p>}
+    <SampleRates period={period} mode={rateMode} change={setRateMode} disabled={incompatible}/>
+    {incompatible&&<p className="notice" role="alert">费率版本不一致，已暂停换算。请重新打开最新版侦探姬。</p>}
     <div className="usage-profile">
       <span><b>样本 {count(actual.count)} 批</b>（本机 {count(actual.count-remoteCount)}，远程 {count(remoteCount)}）</span>
       <span>普通输入 {count(actual.inputs-actual.cached)}</span>
       <span>缓存输入 {count(actual.cached)}</span>
       <span>输出 {count(actual.output)}</span>
-      <span>样本按请求模型折算 <b>{usd(actual.usd)}</b></span>
+      <span>样本按请求模型折算 <b>{incompatible?'—':formatUSD(actual.usd)}</b></span>
     </div>
     {unverified>0 && <p className="notice">{count(unverified)} 批远程记录暂时无法确认账号，未纳入样本。</p>}
     {(remoteIncomplete||data.skipped>0) && <p className="notice">所选时段有{remoteIncomplete?'远程':''}记录未同步完整，样本仅含已读取的用量。</p>}
     {missing>0 && <p className="notice">{count(missing)} 批用量缺少完整计数，未纳入样本。</p>}
-    {!!actual.unpriced && <p className="notice">{count(actual.unpriced)} 批请求模型缺少费率，暂不显示混合费用。</p>}
+    {!incompatible&&<>
+    {!!actual.unpriced && <p className="notice">{count(actual.unpriced)} 批用量缺少对应费率，暂不显示样本总价。</p>}
+    {data.quota?.creditStart>0&&<p className="quota-hint">积分费率有变，套餐估算仅使用 {localDate(data.quota.creditStart)} 起的样本。</p>}
     <div className="projection-heading">
       <h3>剩余额度预测</h3>
       <Segments label="换算来源" value={source} onChange={setSource}
@@ -227,8 +280,9 @@ export function QuotaView({data,live,failed,children,now,prefs}) {
     </div>
     <p className="quota-hint">{issue??(source==='included'?'套餐剩余约 '+count(Math.round(budget.value))+' 积分等值':'按上次回报的额外积分计算')}
       <span>{issue?'。样本列仅用于比较历史用量的费用。':' · 标准速度 · 各行共享同一份额度，不能相加 · API 等值仅供对比'}</span></p>
-    {actual.count?<ProjectionTable period={period} budget={issue?null:budget.value}/>:
+    {actual.count?<ProjectionTable period={period} budget={issue?null:budget.value} mode={rateMode}/>:
       <div className="quota-empty">所选时段暂无可换算的用量，请切换时段</div>}
     <Method meter={budget.meter}/>
+    </>}
   </section>
 }

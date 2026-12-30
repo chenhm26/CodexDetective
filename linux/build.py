@@ -14,24 +14,27 @@ ROOT = Path(__file__).resolve().parents[1]
 if __name__ == "__main__":
     sys.path.insert(0, str(ROOT))
 from desktop_build import desktop_files, web_licenses
+from preview.artwork import ARTWORK_FILES
 from updates import VERSION, linux_package
 
 APP = "usr/share/codex-detective"
 ENTRY = "usr/share/applications/codex-detective.desktop"
 DEPENDENCIES = ("python3 (>= 3.11), python3-cryptography, python3-gi, zstd, gir1.2-gtk-3.0, "
-                "gir1.2-webkit2-4.1 (>= 2.40), gir1.2-notify-0.7, ca-certificates")
+                "gir1.2-webkit2-4.1 (>= 2.40), gir1.2-notify-0.7, ca-certificates, pkexec")
 # Explicit runtime files only. Never copy an entire checkout, profile, or sync tree.
 SOURCES = (
     "tokki.py", "codex_speed.py", "desktop_actions.py", "desktop_capture.py", "desktop_instance.py",
     "desktop_selfcheck.py", "details.py", "model_audit.py", "monitor_settings.py", "pricing.py",
+    "desktop_health.py", "disk_watch.py", "config_protection.py",
+    "diagnostic_hook.py", "diagnostic_protection.py", "local_checks.py", "process_watch.py", "browser_rules.py",
     "device_sync.py", "quota_wire.py", "peak_records.py", "leaderboard.py",
-    "probe.py", "reset_feed.py", "updates.py", "window_frame.py", "linux/host.py", "linux/window.py",
+    "probe.py", "account_quota.py", "reset_feed.py", "updates.py", "desktop_update.py", "window_frame.py",
+    "linux/host.py", "linux/install.py", "linux/window.py",
     "preview/analysis.py", "preview/autosync.py", "preview/history.py", "preview/live.py",
     "preview/monthly.py", "preview/projects.py", "preview/quota.py", "preview/remote_history.py",
     "preview/remote_live.py", "preview/usage_stream.py", "preview/usage_totals.py", "preview/weekly.py",
     "preview/src/rates.json",
-    "preview/public/detective.png", "preview/public/dragon.png", "preview/public/monitor.png",
-    "preview/public/lens-frame.webp", "preview/public/lens-expressions.webp",
+    "preview/artwork.py", *("preview/public/" + name for name in ARTWORK_FILES),
 )
 
 

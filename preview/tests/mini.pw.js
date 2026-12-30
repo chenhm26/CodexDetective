@@ -29,9 +29,13 @@ async page=>{
     throw Error('长时间等待文案和计速时段重叠或裁切')
   await page.getByRole('button',{name:/切换为合计/}).click()
   await page.setViewportSize({width:224,height:104})
-  await page.evaluate(()=>window.chrome.webview.dispatchEvent(new MessageEvent('message',{
-    data:{update:{state:'available',version:'0.3.0'}}
-  })))
+  const update=state=>page.evaluate(state=>window.chrome.webview.dispatchEvent(new MessageEvent('message',{
+    data:{update:{state,version:'0.3.0'}}
+  })),state)
+  await update('preparing')
+  await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))))
+  if(await page.locator('.mini-update').count())throw Error('新版准备好前不应显示悬浮窗更新入口')
+  await update('ready')
   await page.locator('.mini-update').waitFor()
   await page.locator('.mini-count',{hasText:'13'}).waitFor()
   async function checkFacts(state,quota){
@@ -56,6 +60,7 @@ async page=>{
   snapshot.rows=original
   await page.getByText('1 个可测',{exact:true}).waitFor()
   await page.setViewportSize({width:292,height:151})
+  await page.locator('.mini').hover()
   await page.getByRole('button',{name:'返回主窗口'}).click()
   await page.locator('.sessions .speed').first().waitFor()
   return '悬浮窗量程、低额度、极窄底栏、旧回报、空列表和还原'

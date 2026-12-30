@@ -32,6 +32,33 @@ class PriceTests(unittest.TestCase):
             self.assertIsNone(cost_nano(SimpleNamespace(**(data|change))))
         self.assertEqual(cost_nano(SimpleNamespace(**(data|dict(inputs=0)))),0)
 
+    def test_local_history_has_exact_half_open_adoption_times_and_no_invented_earlier_rates(self):
+        from pricing import BOOK, cost_at
+        call = SimpleNamespace(requested="gpt-6.3-astra", inputs=100, cached=10, writes=0, output=10)
+        first, second = BOOK.editions[:2]
+        self.assertIsNone(cost_at(call, first["start"]-1))
+        self.assertEqual(cost_at(call, first["start"]), 1124000)
+        self.assertEqual(BOOK.at(second["start"]-.001)["id"], first["id"])
+        self.assertEqual(BOOK.at(second["start"])["id"], second["id"])
+        self.assertEqual(cost_at(call, second["start"]), cost_nano(call))
+
+    def test_a_changed_price_and_input_threshold_are_replayed_from_each_batch(self):
+        from pricing import RateBook, cost_at
+        old = {"id":"v1","start":1,"standardLimit":100,
+               "models":{"m":{"short":[1,.1,5,1.25],"long":[2,.2,8,2.5],"credits":[25,1,125]}}}
+        new = {"id":"v2","start":50,"standardLimit":200,
+               "models":{"m":{"short":[3,.4,7,4.25],"long":[6,.8,10,8.5],"credits":[75,3,175]}}}
+        book = RateBook([old,new])
+        call = SimpleNamespace(requested="m",inputs=150,cached=50,writes=10,output=20)
+        self.assertEqual(cost_at(call, 49, book), (90*2+50*.2+20*8+10*2.5)*1000)
+        self.assertEqual(cost_at(call, 50, book), (90*3+50*.4+20*7+10*4.25)*1000)
+        self.assertEqual(book.credit_start, 50)
+        self.assertEqual(book.floors, (100,200))
+        self.assertIsNone(RateBook([old,dict(old,id="v2",start=2)]).credit_start)
+        for bad in ([old,old], [new,old], [dict(old,standardLimit=-1)], [dict(old,models={"bad":{}})]):
+            with self.assertRaises(ValueError):
+                RateBook(bad)
+
     def test_current_turn_uses_matching_replay_when_tail_is_incomplete(self):
         tail,full=Session("abc"),Session("abc")
         for i in (1,2):

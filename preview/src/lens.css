@@ -1,12 +1,12 @@
-.mini-preview:has(.mini[data-lens]) {
+.mini-preview:has(.mini:is([data-lens],[data-cloud],[data-instrument])) {
   background:transparent; box-shadow:none; border-radius:0;
 }
-/* Only the Windows lens is composited directly over the desktop. */
-html:has(#root[data-frame] main[data-lens]),
-body:has(#root[data-frame] main[data-lens]),
-#root[data-frame]:has(main[data-lens]),
-#root[data-frame] .framework7-root:has(main[data-lens]) { background:transparent; }
-main.mini[data-lens] { display:grid; grid-template:1fr/1fr; place-items:center; background:transparent; }
+/* Shaped Windows widgets are composited directly over the desktop. */
+html:has(#root[data-frame] main:is([data-lens],[data-cloud],[data-instrument])),
+body:has(#root[data-frame] main:is([data-lens],[data-cloud],[data-instrument])),
+#root[data-frame]:has(main:is([data-lens],[data-cloud],[data-instrument])),
+#root[data-frame] .framework7-root:has(main:is([data-lens],[data-cloud],[data-instrument])) { background:transparent; }
+main.mini:is([data-lens],[data-cloud],[data-instrument]) { display:grid; grid-template:1fr/1fr; place-items:center; background:transparent; }
 .lens {
   width:min(100cqw,84.74576cqh); height:min(118cqw,100cqh);
   position:relative; overflow:hidden; container:lens / size; user-select:none;
@@ -139,6 +139,7 @@ main.mini[data-lens] { display:grid; grid-template:1fr/1fr; place-items:center; 
   box-shadow:inset 0 0 0 .55cqw #262153, inset 0 .8cqw 1.5cqw #21194891;
 }
 .mini .lens .lens-tools .mini-close { top:65.6%; left:89%; }
+.mini .lens .lens-tools .mini-style { top:79%; left:19%; }
 .mini .lens .lens-tools button:is(:hover,:focus-visible) {
   filter:brightness(1.22); outline:.8cqw solid #ede7ff; outline-offset:-1.8cqw;
 }
@@ -146,7 +147,7 @@ main.mini[data-lens] { display:grid; grid-template:1fr/1fr; place-items:center; 
 .mini .lens .lens-tools button:active { filter:brightness(.9); }
 .mini .lens .lens-tools svg { width:8.6cqw; height:8.6cqw; stroke-width:2.3; }
 .lens-art:is(:hover,:has(:focus-visible)) .lens-caption { opacity:1; }
-.lens-art[data-record] .lens-caption { opacity:0; }
+.lens-art:is([data-record],[data-week]) .lens-caption { opacity:0; }
 .mini .lens .lens-version { position:absolute; left:15%; top:50%; width:12cqw; height:12cqw; }
 .mini .lens-version svg { width:10cqw; height:10cqw; fill:#0859aa; }
 .lens-notice { display:flex; align-items:center; min-width:0; }

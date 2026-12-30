@@ -199,6 +199,21 @@ class ResetFeed:
                 delay = RETRY_SECONDS[min(failures, len(RETRY_SECONDS)-1)]
                 failures += 1
 
+    def for_account(self, now, report):
+        """A confirmed early week retires only the applicable public notice."""
+        data = self.view(now)
+        forecast = data["forecast"] or {}
+        at = report.get("earlyAt") if report else None
+        if (not at or at>now or forecast.get("type") not in ("announced","day")
+                or forecast.get("plan",report["plan"])!=report["plan"]):
+            return data
+        event = next((e for e in data["events"] if e["kind"]!="credit"),None)
+        if not event or at<event["at"]:
+            return data
+        if forecast["type"]=="day" and not forecast["dayStart"]<=at<forecast["dayEnd"]:
+            return data
+        return dict(data,forecast=None,restoredAt=at)
+
     def view(self, now):
         data = self.snapshot
         if data["state"]=="ok" and not -120 <= now-data["checked"] < 1800:

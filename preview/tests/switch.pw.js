@@ -1,6 +1,12 @@
 // Switching the watched task must stay inside the mini view and respect the main list.
 async page=>{
   const button=name=>page.getByRole('button',{name,exact:true})
+  await page.route(page.url(),async route=>{
+    const response=await route.fetch()
+    const html=await response.text()
+    const body=html.includes('data-frame="1"')?html:html.replace('data-desktop="1"','data-desktop="1" data-frame="1"')
+    await route.fulfill({response,body})
+  })
   const rows=Array.from({length:18},(_,i)=>({name:'检查订单同步',project:'工作区 '+(i+1),
     key:String(i+1).padStart(16,'0'),rate:29-i,minute_tokens:60*(29-i),startedAt:1,at:98,finished:false,recent:[]}))
   rows[2].name='其他任务'
@@ -36,6 +42,7 @@ async page=>{
     await button('换任务').click()
     await search.fill('工作区 18')
     await search.press('Tab')
+    if(!await list.first().evaluate(el=>el===document.activeElement))throw Error('搜索后按 Tab 未聚焦匹配的任务')
     await page.keyboard.press('Enter')
     await read('12.0')
     await page.getByText('工作区 18',{exact:true}).waitFor()

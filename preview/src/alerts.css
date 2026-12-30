@@ -74,7 +74,13 @@ header .alert-button { position:relative; }
 .appearance { padding-bottom:16px; border-bottom:1px solid var(--line); font-size:14px; }
 .mini-settings { font-size:14px; padding:12px 0 8px; border-bottom:1px solid var(--line); }
 .mini-settings>div,.mini-settings>label { display:flex; align-items:center; gap:10px; min-height:40px; }
-.mini-settings .ranges.segmented { width:min(215px,62%); }
+.mini-settings .mini-style-setting { flex-wrap:wrap; gap:6px 10px; }
+.mini-style-setting .ranges.segmented {
+  width:min(332px,100%); --f7-button-padding-horizontal:2px;
+}
+@media(max-width:435px) {
+  .mini-style-setting .ranges.segmented { width:100%; grid-auto-columns:auto; --f7-button-font-size:12px; }
+}
 .mini-settings input[type=range] {
   flex:1; min-width:0; max-width:160px; height:32px; padding:0; margin:0 0 0 auto;
   cursor:pointer; accent-color:var(--accent); border-radius:8px;

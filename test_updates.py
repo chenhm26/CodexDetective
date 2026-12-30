@@ -179,3 +179,12 @@ class GitHubTests(unittest.TestCase):
                     "https://github.com/another/repo", "https://127.0.0.1/a"):
             with self.assertRaises(ValueError):
                 AssetRedirect().redirect_request(req,None,302,"",{},url)
+
+    def test_cancelled_background_update_does_not_publish_or_leave_a_partial_file(self):
+        self.channel.check()
+        self.channel.cancel.set()
+        with patch("updates.build_opener") as opener:
+            with self.assertRaises(InterruptedError):
+                self.channel.save(self.root / self.setup)
+            opener.assert_not_called()
+        self.assertEqual(list(self.root.iterdir()), [])

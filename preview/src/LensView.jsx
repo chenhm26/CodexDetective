@@ -5,11 +5,13 @@ import { ArrowLeft, Bell, BellOff, ChevronDown, Circle, CircleAlert, CircleArrow
 import { dragonImage, TaskName } from './Instrument.jsx'
 import { SpeedDigits, useReducedMotion } from './MotionUI.jsx'
 import { useAlertBanner } from './Alerts.jsx'
+import { WeekSun } from './WeekSun.jsx'
 import { miniNotice, freshMeter, quotaLow } from './alerts.mjs'
 import { formatSpeed } from './sessions.mjs'
 import { windowName } from './quota.mjs'
 import { actorFrame, createRecordWatcher, faceOffsets, gestureFrames, lensCue, lensMotion } from './lens.mjs'
-import { lensOutline } from './lens/mask.mjs'
+import { lensOutlines } from './lens/mask.mjs'
+import { useMiniOutline } from './MiniStyles.jsx'
 import './lens.css'
 
 export function useLensRecord(active,scope,rate,peaks){
@@ -38,19 +40,24 @@ export function useLensRecord(active,scope,rate,peaks){
   return record?.scope===scope&&rate!=null?record:null
 }
 
-function useGesture(tier,record,paused){
+function useGesture(tier,record,paused,weekReset){
   const previous=useRef(null)
   const [action,setAction]=useState(null)
   const [pose,setPose]=useState(null)
   // Score changes can restart a celebration, ordinary speed samples cannot.
-  const band=record?5:tier
+  const week=record?null:weekReset
+  const band=record||week?5:tier
   useLayoutEffect(()=>{
     const last=previous.current
-    if(last?.band===band&&last.record===record&&last.paused===paused) return
-    previous.current={band,record,paused}
+    if(last?.band===band&&last.record===record&&last.paused===paused&&last.week===week) return
+    previous.current={band,record,paused,week}
+    if(week){
+      setAction(paused||document.hidden?null:gestureFrames('week',performance.now()-week.started))
+      return
+    }
     const cue=lensCue(last?.band,band,!!record&&record!==last?.record,paused||document.hidden)
     setAction(cue?gestureFrames(cue):null)
-  },[band,record,paused])
+  },[band,record,paused,week])
   useLayoutEffect(()=>{
     if(!action){
       setPose(null)
@@ -108,9 +115,10 @@ function LensMeter({remaining,tier,record,seconds,paused,acting}){
   </div>
 }
 
-function LensArtwork({remaining,rate,record,paused,motion,bridge}){
+function LensArtwork({remaining,rate,record,paused,motion,bridge,weekReset,includeTools}){
   const root=useRef(null)
   const [ready,setReady]=useState(false)
+  const [outlines,setOutlines]=useState(null)
   // Keep both poses mounted. A cold start or a landing must not expose a
   // half-painted lens while the WebView is decoding the other sheet.
   useLayoutEffect(()=>{
@@ -119,18 +127,16 @@ function LensArtwork({remaining,rate,record,paused,motion,bridge}){
     const images=[...art.querySelectorAll('img')]
     Promise.all(images.map(image=>image.decode()))
       .then(()=>{
-        if(active&&bridge) bridge.postMessage({id:3,action:'window.outline',mask:lensOutline(art)})
+        if(active&&bridge) setOutlines(lensOutlines(art))
       })
       .catch(error=>{if(active) console.error('放大镜图层或轮廓加载失败',error)})
       .finally(()=>{if(active) setReady(true)})
-    return ()=>{
-      active=false
-      bridge?.postMessage({id:3,action:'window.outline',mask:''})
-    }
+    return ()=>{active=false}
   },[bridge])
+  useMiniOutline(bridge,includeTools,outlines)
   const {tier,name,seconds}=motion
   const still=useReducedMotion()||paused
-  const pose=useGesture(!ready||rate==null?null:tier,ready?record:null,still)
+  const pose=useGesture(!ready||rate==null?null:tier,ready?record:null,still,ready?weekReset:null)
   const face=record?5:tier
   const label=record?'庆祝':name
   return <div className="lens-artwork" ref={root} data-loading={!ready||undefined}>
@@ -145,8 +151,8 @@ function LensArtwork({remaining,rate,record,paused,motion,bridge}){
 }
 
 export function LensView({table,center,controls,restore,busy,rate,paused,caption,source,detail,
-  record,combined,switcher,bell,showTasks,open,updateVersion,pin}){
-  const {prefs,count,muted,error}=center
+  record,combined,switcher,bell,showTasks,open,updateVersion,pin,styleButton,includeTools,frame}){
+  const {prefs,count,muted,error,weekReset}=center
   const {items,dismiss,bindings}=useAlertBanner(center,bell)
   const notice=miniNotice(items,table.failed)
   const motion=lensMotion(rate)
@@ -162,9 +168,9 @@ export function LensView({table,center,controls,restore,busy,rate,paused,caption
   const hint=[source,detail,name,'近 60 秒 '+value+' tok/s',quota].filter(Boolean).join(' · ')
   return <div className="lens" title={hint}>
     <div className="lens-art" data-tier={tier} data-record={!!record||undefined} data-low={low||undefined}
-      data-stale={table.failed||undefined}>
-      <LensArtwork remaining={fresh?remaining:null} bridge={controls?center.bridge:null}
-        {...{rate,record,paused,motion}}/>
+      data-stale={table.failed||undefined} data-week={weekReset?notice?'notice':'sun':undefined}>
+      <LensArtwork remaining={fresh?remaining:null} bridge={frame}
+        {...{rate,record,paused,motion,weekReset,includeTools}}/>
       <button type="button" ref={switcher} className="lens-readout" aria-label="换任务"
         aria-description={hint} title={hint+' · 换任务'} onClick={showTasks}>
         <span className="lens-caption" data-visible={!combined||table.filtered||undefined}>
@@ -175,6 +181,7 @@ export function LensView({table,center,controls,restore,busy,rate,paused,caption
         </span>
         <span className="lens-unit">tok/s</span>
       </button>
+      {weekReset&&<WeekSun reset={weekReset}/>}
       {record&&<div className="lens-record" key={record.rate} role="status"
         aria-label={record.label+' '+formatSpeed(record.rate)+' tok/s'}>
         <Trophy/>{record.label}{rate!==record.rate&&' '+formatSpeed(record.rate)}
@@ -194,6 +201,7 @@ export function LensView({table,center,controls,restore,busy,rate,paused,caption
       </button>
       {pin}
       <div className="lens-tools" role="group" aria-label="悬浮窗控制">
+        {styleButton}
         <button className="restore" aria-label="返回主窗口" title="返回主窗口" disabled={busy} onClick={()=>restore(null)}><ArrowLeft/></button>
         {controls}
       </div>

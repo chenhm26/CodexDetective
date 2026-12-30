@@ -33,10 +33,12 @@ class LinuxBuildTests(unittest.TestCase):
             self.assertTrue((package / "usr/share/pixmaps/codex-detective.png").is_file())
             self.assertIn("client license", (package / "usr/share/doc/codex-detective/copyright").read_text("utf-8"))
             for name in ("tokki.py", "desktop_selfcheck.py", "desktop_instance.py", "linux/window.py",
-                         "preview/public/dragon.png", "preview/public/lens-frame.webp",
+                         "preview/public/dragon.png", "preview/public/lens-frame.webp", "preview/artwork.py",
+                         "preview/public/cloud-heads.webp", "preview/public/week-sun.webp",
                          "preview/public/lens-expressions.webp", "preview/usage_stream.py", "preview/usage_totals.py",
                          "preview/src/rates.json", "device_sync.py", "quota_wire.py",
-                         "peak_records.py", "leaderboard.py"):
+                         "peak_records.py", "leaderboard.py", "desktop_health.py", "disk_watch.py",
+                         "config_protection.py", "account_quota.py"):
                 self.assertTrue((app / name).is_file(), name)
             js = gzip.decompress((app / "preview/exports/desktop.js.gz").read_bytes())
             self.assertIn(VERSION.encode(), js)

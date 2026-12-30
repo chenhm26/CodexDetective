@@ -1,0 +1,193 @@
+/* Distances are in the logical pixels of the two native presets. Keep unused
+   space transparent so the controls never displace the live reading. */
+.instrument-window {
+  width:min(100cqw,100cqh * 280 / 116);
+  aspect-ratio:280 / 116;
+  container:instrument / size;
+  --u:calc(100cqw / 280);
+  --signal:#6aaaff;
+  --face:#18181a;
+  --edge:#48484d;
+  --secondary:#b9bbc4;
+  --lift:0 3px 8px #08090d26;
+  position:relative;
+  color:#fff;
+  font-family:system-ui,"Segoe UI",sans-serif;
+  font-variant-numeric:tabular-nums;
+  line-height:1;
+  color-scheme:dark;
+  white-space:nowrap;
+  user-select:none;
+}
+[data-instrument=dial] .instrument-window {
+  width:min(100cqw,100cqh * 224 / 212);
+  aspect-ratio:224 / 212;
+  --u:calc(100cqw / 224);
+  --signal:#ffa245;
+}
+.instrument-face,.instrument-tools::before,[data-instrument=dial] .instrument-tools button::before,
+.instrument-message {
+  position:absolute;
+  border-radius:999px;
+  background:var(--face);
+  box-shadow:inset 0 0 0 max(.7px,var(--u) * .75) var(--edge),var(--lift);
+}
+.instrument-face {
+  left:calc(9 * var(--u)); top:calc(33 * var(--u));
+  width:calc(262 * var(--u)); height:calc(40 * var(--u));
+  touch-action:none; cursor:grab;
+}
+.instrument-face:active { cursor:grabbing; }
+#root[data-frame] .instrument-face { -webkit-app-region:drag; app-region:drag; }
+.instrument-bars {
+  display:flex; justify-content:space-between; align-items:flex-end;
+  position:absolute; left:7.2%; bottom:36%; width:10.5%; height:45%;
+}
+.instrument-bars i { width:9.3%; border-radius:9px; background:var(--signal); }
+.mini[data-instrument] .instrument-window button {
+  display:flex; align-items:center; justify-content:center;
+  min-height:0; padding:0; margin:0; border:0; gap:0;
+  color:inherit; background:none; line-height:1;
+}
+.mini .instrument-window button:focus-visible { outline:2px solid var(--signal); outline-offset:-2px; }
+.mini .instrument-window .instrument-speed {
+  position:absolute; left:20.2%; top:8%; width:38.5%; height:84%;
+  font-size:calc(23.6 * var(--u)); font-weight:700; letter-spacing:-.02em;
+}
+.instrument-value {
+  display:flex; justify-content:center; align-items:center; width:62%;
+  --number-flow-mask-width:.09em;
+  --number-flow-mask-height:.08em;
+  font-size:min(1em,calc(102 * var(--u) / var(--digits)));
+}
+.instrument-speed small {
+  width:38%; font-size:calc(13.5 * var(--u)); color:var(--secondary);
+  font-weight:500; letter-spacing:0; padding-top:calc(4 * var(--u));
+}
+.instrument-quota {
+  position:absolute; left:63.1%; width:32.8%; top:23%; height:54%;
+  display:flex; align-items:center; justify-content:center; gap:calc(6 * var(--u));
+  font-size:calc(12.5 * var(--u)); color:var(--secondary);
+  padding-left:calc(6 * var(--u));
+}
+[data-instrument=tech] .instrument-quota::before {
+  content:""; position:absolute; left:0; top:13%; height:74%; border-left:1px solid #7e8089;
+}
+.instrument-quota b { font-size:1.24em; color:white; font-weight:700; }
+.instrument-quota[data-long] { font-size:calc(11.4 * var(--u)); gap:calc(3 * var(--u)); }
+.instrument-unread {
+  position:absolute; width:calc(5 * var(--u)); aspect-ratio:1; right:2.5%; top:43%;
+  border-radius:50%; background:#ff766f;
+}
+
+/* The dial is a remaining-quota meter. Speed changes affect only its number. */
+[data-instrument=dial] .instrument-face {
+  top:calc(22 * var(--u)); left:calc(10 * var(--u));
+  width:calc(168 * var(--u)); height:calc(168 * var(--u));
+}
+.instrument-ticks { position:absolute; inset:5.8%; }
+.instrument-ticks i {
+  position:absolute; top:0; left:50%; margin-left:calc(-.7 * var(--u));
+  width:calc(1.4 * var(--u)); height:100%; color:#9d9ea7;
+}
+.instrument-ticks i::before { content:""; display:block; background:currentColor; height:3.9%; }
+.instrument-ticks i:nth-child(5n+1)::before { height:6.3%; }
+.instrument-ticks i[data-lit] { color:var(--signal); }
+.mini[data-instrument=dial] .instrument-speed {
+  left:13%; top:30%; width:74%; height:40%; flex-direction:column;
+  font-size:calc(46.5 * var(--u)); border-radius:calc(13 * var(--u));
+}
+[data-instrument=dial] .instrument-value { width:100%; height:72%; font-size:min(1em,calc(203 * var(--u) / var(--digits))); }
+[data-instrument=dial] .instrument-speed small { width:100%; height:28%; font-size:calc(12.8 * var(--u)); }
+[data-instrument=dial] .instrument-quota { left:22%; width:56%; top:76%; height:13%; padding:0; border:none; gap:calc(4 * var(--u)); }
+[data-instrument=dial] .instrument-quota b { font-size:1.15em; color:var(--signal); }
+[data-instrument=dial] .instrument-unread { top:20%; right:48.5%; }
+.instrument-window:has(.instrument-message) .instrument-unread { display:none; }
+.instrument-face .instrument-quota[data-low] b { color:#ff887a; text-decoration:underline; text-underline-offset:.16em; }
+.instrument-face .instrument-quota[data-stale] b { color:var(--secondary); }
+
+.instrument-message {
+  top:calc(3 * var(--u)); left:50%; transform:translateX(-50%);
+  max-width:75%; padding-inline:calc(6 * var(--u)); color:#fff;
+}
+.instrument-message>div { display:flex; align-items:center; }
+.instrument-message .week-sun { font-size:calc(11 * var(--u)); gap:calc(3 * var(--u)); color:#ffd39a; }
+.instrument-message .week-art { width:calc(34 * var(--u)); }
+.mini .instrument-message button {
+  height:calc(26 * var(--u)); padding-inline:calc(5 * var(--u));
+  font-size:calc(12 * var(--u)); gap:calc(4 * var(--u)); min-width:0;
+}
+.instrument-message button span { overflow:hidden; text-overflow:ellipsis; }
+.instrument-message button svg { width:calc(14 * var(--u)); height:auto; }
+.mini .instrument-message button:hover { color:var(--signal); }
+[data-instrument=dial] .instrument-message {
+  left:calc(94 * var(--u)); top:calc(43 * var(--u)); width:calc(104 * var(--u));
+  display:flex; justify-content:center; padding:0; box-shadow:none; background:none;
+}
+[data-instrument=dial] .instrument-message>div { max-width:100%; }
+.mini[data-instrument=dial] .instrument-message button { font-size:calc(11 * var(--u)); padding-inline:calc(3 * var(--u)); }
+
+/* The click targets are stationary while their surfaces and glyphs emerge. */
+.instrument-tools { position:absolute; inset:0; pointer-events:none; }
+[data-instrument=tech] .instrument-tools::before {
+  content:""; width:calc(184 * var(--u)); height:calc(30 * var(--u));
+  left:calc(48 * var(--u)); top:calc(79 * var(--u));
+}
+.mini .instrument-window .instrument-tools button {
+  position:absolute; top:calc(79 * var(--u));
+  width:calc(30 * var(--u)); height:calc(30 * var(--u));
+  border-radius:50%; isolation:isolate; pointer-events:auto;
+}
+.instrument-tools button:nth-child(1) { left:calc(60 * var(--u)); }
+.instrument-tools button:nth-child(2) { left:calc(91 * var(--u)); --delay:18ms; }
+.instrument-tools button:nth-child(3) { left:calc(122 * var(--u)); --delay:36ms; }
+.instrument-tools button:nth-child(4) { left:calc(153 * var(--u)); --delay:54ms; }
+.instrument-tools button:nth-child(5) { left:calc(191 * var(--u)); --delay:72ms; }
+[data-instrument=tech] .instrument-tools .mini-close::after {
+  content:""; position:absolute; left:calc(-4 * var(--u)); height:48%; border-left:1px solid #707179;
+}
+.instrument-tools button::before { content:""; position:absolute; inset:8%; border-radius:50%; z-index:-1; }
+.mini .instrument-window .instrument-tools svg { width:calc(16.5 * var(--u)); height:calc(16.5 * var(--u)); }
+.mini .instrument-tools .mini-pin[aria-pressed=true] svg { color:var(--signal); rotate:45deg; }
+.mini .instrument-window .instrument-tools .mini-close { color:#c4c5cc; }
+.mini .instrument-window:has(.instrument-unread) .instrument-tools .instrument-bell { color:#ff9387; }
+[data-instrument=dial] .instrument-tools button::before { inset:0; }
+.mini .instrument-tools button:hover::before { background:#38383c; }
+.mini .instrument-tools .mini-close:hover::before { background:#b62836; }
+.mini .instrument-window .instrument-tools .mini-close:hover { color:white; }
+.instrument-tools button:active svg { scale:.86; }
+.mini[data-instrument=dial] .instrument-tools button:nth-child(1) { --x:144; --y:7; }
+.mini[data-instrument=dial] .instrument-tools button:nth-child(2) { --x:173; --y:41; }
+.mini[data-instrument=dial] .instrument-tools button:nth-child(3) { --x:185; --y:84; }
+.mini[data-instrument=dial] .instrument-tools button:nth-child(4) { --x:179; --y:127; }
+.mini[data-instrument=dial] .instrument-tools button:nth-child(5) { --x:149; --y:171; }
+.mini[data-instrument=dial] .instrument-window .instrument-tools button {
+  left:calc(var(--x) * var(--u)); top:calc(var(--y) * var(--u));
+  /* Offset each glyph along its radius, without moving the hit target. */
+  --inset-x:calc((79 - var(--x)) * var(--u) / 10);
+  --inset-y:calc((91 - var(--y)) * var(--u) / 10);
+}
+.mini[data-mini-tools=idle] .instrument-window .instrument-tools button,
+.mini[data-mini-tools=idle] .instrument-tools::before { opacity:0; pointer-events:none; }
+@media(prefers-reduced-motion:no-preference) {
+  .mini:not([data-still]) .instrument-bars i { transition:height 285ms cubic-bezier(.2,.72,.23,1); }
+  .mini:not([data-still]) .instrument-ticks i { transition:color .24s ease; }
+  .mini[data-instrument] .instrument-tools button,.mini[data-instrument] .instrument-tools::before,
+  .mini[data-instrument] .instrument-tools button::before,.mini[data-instrument] .instrument-tools svg {
+    transition:opacity .14s ease .22s,transform .14s ease .22s,rotate .16s ease,scale .12s ease;
+  }
+  .mini[data-instrument][data-mini-tools=shown] .instrument-tools button,
+  .mini[data-instrument][data-mini-tools=shown] .instrument-tools button::before,
+  .mini[data-instrument][data-mini-tools=shown] .instrument-tools svg,
+  .mini[data-instrument][data-mini-tools=shown] .instrument-tools::before {
+    transition-delay:var(--delay,0ms),var(--delay,0ms),0ms,0ms;
+    transition-duration:.145s,.15s,.16s,.12s;
+    transition-timing-function:cubic-bezier(.2,.75,.3,1);
+  }
+  .mini[data-mini-tools=idle][data-instrument=tech] .instrument-tools::before,
+  .mini[data-mini-tools=idle][data-instrument=tech] .instrument-tools svg { transform:translateY(calc(-10 * var(--u))); }
+  .mini[data-mini-tools=idle][data-instrument=dial] .instrument-tools button::before,
+  .mini[data-mini-tools=idle][data-instrument=dial] .instrument-tools svg {
+    transform:translate(var(--inset-x),var(--inset-y)) scale(.9);
+  }
+}

@@ -43,6 +43,7 @@ export function resetSummary(feed,plan,format) {
   }
   if(feed.state==='stale') return idle('预测已过期','超过 30 分钟未更新，等待新消息')
   const f=feed.forecast
+  if(!f&&feed.restoredAt) return idle('本周额度已重置',format(feed.restoredAt)+' 开始新周期')
   if(!f) return idle('暂无下一次预告',feed.events.length?'可展开查看近期重置记录':'暂时没有明确的重置时间')
   if(f.plan && plan && f.plan!==plan){
     if(f.type==='signal') return idle('暂无下一次预告','仅有 '+planName(f.plan)+' 的执行信号')

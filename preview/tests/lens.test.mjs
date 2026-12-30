@@ -57,6 +57,18 @@ test('255.1 tok/s 升档时举手两次，再收回双手并切到静止表情',
   assert.deepEqual(frames.at(-1),{at:1290,pose:null})
 })
 
+test('新周只伸一次懒腰，每格沿用已有的透明窗口轮廓，中途切回不重播',()=>{
+  const reserved=gestureFrames(4).map(({pose})=>JSON.stringify(pose))
+  const frames=gestureFrames('week')
+  assert.ok(frames.every(({pose})=>reserved.includes(JSON.stringify(pose))))
+  assert.equal(frames.filter(({pose})=>pose?.col===2).length,1)
+  assert.ok(frames.at(-1).at>1500)
+  const tail=gestureFrames('week',1000)
+  assert.equal(tail[0].at,0)
+  assert.equal(tail.at(-1).at,frames.at(-1).at-1000)
+  assert.deepEqual(gestureFrames('week',4200),[{at:0,pose:null}])
+})
+
 test('镜片沿用主窗分档，同档提速会加快追光，断线和零有区别',()=>{
   assert.deepEqual([0,.4,.5,29.9,30,99.9,100,249.9,250,700].map(x=>lensMotion(x).tier),
     [0,0,1,1,2,2,3,3,4,4])

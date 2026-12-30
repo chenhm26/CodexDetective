@@ -27,7 +27,16 @@
 .mini[data-lens]+.window-resize {
   display:block; margin:auto; width:min(100vw,84.74576dvh); height:min(118vw,100dvh);
 }
-.mini[data-lens]+.window-resize > span {
+.mini[data-cloud]+.window-resize {
+  display:block; margin:auto; width:min(100vw,150dvh); height:min(66.66667vw,100dvh);
+}
+.mini[data-instrument]+.window-resize {
+  display:block; margin:auto; width:min(100vw,100dvh * 280 / 116); height:min(100vw * 116 / 280,100dvh);
+}
+.mini[data-instrument=dial]+.window-resize {
+  width:min(100vw,100dvh * 224 / 212); height:min(100vw * 212 / 224,100dvh);
+}
+.mini:is([data-lens],[data-cloud],[data-instrument])+.window-resize > span {
   position:absolute; width:10px; height:10px; transform:translate(-50%,-50%);
 }
 .mini[data-lens]+.window-resize [data-edge=nw] { left:24%; top:22%; }
@@ -35,9 +44,33 @@
 .mini[data-lens]+.window-resize [data-edge=ne] { left:68%; top:28%; }
 .mini[data-lens]+.window-resize [data-edge=w]  { left:14%; top:57%; }
 .mini[data-lens]+.window-resize [data-edge=e]  { left:88%; top:57%; }
-.mini[data-lens]+.window-resize [data-edge=sw] { left:24%; top:79%; }
+.mini[data-lens]+.window-resize [data-edge=sw] { left:32%; top:83%; }
 .mini[data-lens]+.window-resize [data-edge=s]  { left:51%; top:88%; }
 .mini[data-lens]+.window-resize [data-edge=se] { left:77%; top:80%; }
+.mini[data-cloud]+.window-resize [data-edge=nw] { left:15%; top:22%; }
+.mini[data-cloud]+.window-resize [data-edge=n]  { left:29%; top:12%; }
+.mini[data-cloud]+.window-resize [data-edge=ne] { left:82%; top:40%; }
+.mini[data-cloud]+.window-resize [data-edge=w]  { left:8%; top:53%; }
+.mini[data-cloud]+.window-resize [data-edge=e]  { left:94%; top:62%; }
+.mini[data-cloud]+.window-resize [data-edge=sw] { left:20%; top:80%; }
+.mini[data-cloud]+.window-resize [data-edge=s]  { left:42%; top:85%; }
+.mini[data-cloud]+.window-resize [data-edge=se] { left:80%; top:78%; }
+.mini[data-instrument=tech]+.window-resize [data-edge=nw] { left:6%; top:34%; }
+.mini[data-instrument=tech]+.window-resize [data-edge=n]  { left:50%; top:30%; }
+.mini[data-instrument=tech]+.window-resize [data-edge=ne] { left:94%; top:34%; }
+.mini[data-instrument=tech]+.window-resize [data-edge=w]  { left:4%; top:46%; }
+.mini[data-instrument=tech]+.window-resize [data-edge=e]  { left:96%; top:46%; }
+.mini[data-instrument=tech]+.window-resize [data-edge=sw] { left:6%; top:57%; }
+.mini[data-instrument=tech]+.window-resize [data-edge=s]  { left:50%; top:61%; }
+.mini[data-instrument=tech]+.window-resize [data-edge=se] { left:94%; top:57%; }
+.mini[data-instrument=dial]+.window-resize [data-edge=nw] { left:16%; top:23%; }
+.mini[data-instrument=dial]+.window-resize [data-edge=n]  { left:42%; top:11.5%; }
+.mini[data-instrument=dial]+.window-resize [data-edge=ne] { left:68%; top:23%; }
+.mini[data-instrument=dial]+.window-resize [data-edge=w]  { left:5.5%; top:50%; }
+.mini[data-instrument=dial]+.window-resize [data-edge=e]  { left:78.5%; top:50%; }
+.mini[data-instrument=dial]+.window-resize [data-edge=sw] { left:16%; top:77%; }
+.mini[data-instrument=dial]+.window-resize [data-edge=s]  { left:42%; top:88.5%; }
+.mini[data-instrument=dial]+.window-resize [data-edge=se] { left:68%; top:77%; }
 .window-resize > span {
   pointer-events:auto;
   -webkit-app-region:no-drag;
@@ -45,7 +78,7 @@
   touch-action:none;
   user-select:none;
 }
-#root[data-frame] :is(header,.mini-bar,.mini-reading,.mini-dial,.mini .stage) {
+#root[data-frame] :is(header,.mini-bar,.mini-reading,.mini-dial,.mini .stage,.cloud-window) {
   -webkit-app-region:drag;
   app-region:drag;
   user-select:none;

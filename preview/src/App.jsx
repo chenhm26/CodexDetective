@@ -12,6 +12,7 @@ import { clock, count, demoData, displayedTask, emptyResults, findSessions, form
 import { mergeSessions, readLocal } from './local.mjs'
 import { desktopBridge } from './desktop.mjs'
 import { AlertBanner, AlertButton, AlertPanel, useAlerts } from './Alerts.jsx'
+import { HeaderSun } from './WeekSun.jsx'
 import { HistoryView } from './History.jsx'
 import { Fee } from './Fee.jsx'
 import { dayLabel, historyEntry } from './history.mjs'
@@ -27,7 +28,7 @@ const live = document.getElementById('root').dataset.live === '1'
 const desktop = desktopBridge(window,document.getElementById('root').dataset)
 const framed = desktop && document.getElementById('root').dataset.frame === '1'
 const tabs = ['实时监控','请求明细','统计分析','异常记录','订阅额度']
-if(desktop?.addEventListener&&!desktop.platform)tabs.push('常见问题')
+if(desktop?.addEventListener)tabs.push('常见问题')
 const allSessions = {query:'',onlyPins:false,device:''}
 
 function useSessions(range) {
@@ -86,11 +87,12 @@ function Header({table,paused,setPaused,tab,setTab,historyState,tools,center,con
   const miniLabel = tools.desktop?'打开悬浮窗':'预览悬浮窗'
   return <>
     <header>
-      <h1 title="Codex 侦探姬 0.2.31 · 非官方会话监控工具">
+      <h1 title="Codex 侦探姬 0.2.35 · 非官方会话监控工具">
         <img width="42" height="42" alt="" src="./detective.png"/><span>Codex 侦探姬</span>
       </h1>
       <h2 className="page-heading">{tabs[tab]}</h2>
       <div className={'connection'+(!live?' sample':disconnected?' error':'')} role="status">{status}</div>
+      {center.weekReset&&<HeaderSun reset={center.weekReset}/>}
       <AlertButton center={center}/>
       {live && <ToolButtons tools={tools}/>}
       {tab===0 && (tools.desktop||!live) && !full && <button className="mini-button" aria-label={miniLabel}
@@ -105,7 +107,7 @@ function Header({table,paused,setPaused,tab,setTab,historyState,tools,center,con
       </button>}
       {controls}
     </header>
-    <Navigation {...{tabs,tab,setTab}} attention={!!center.account?.item}>
+    <Navigation {...{tabs,tab,setTab}} attention={!!center.account?.item||center.risks.length>0||center.current.some(e=>e.kind==='compact')}>
       {!table.failed && <QuotaLink table={table} prefs={center.prefs} open={()=>setTab(4)}/>}
       <button className="preferences" onClick={()=>center.setOpen('settings')}>
         <Settings aria-hidden="true"/>偏好设置
@@ -312,8 +314,8 @@ function LiveView({table,paused,range,setRange,select,combined,setCombined,tools
     updatePrefs({pins:pins.includes(key)?pins.filter(k=>k!==key):[...pins,key]})
   }
   const first=center.current.find(e=>e.kind==='diff')??center.current[0]
-  const notice={diff:'模型名称有差异',low:'套餐余量 ≤ '+prefs.low+'%',slow:'检测到持续降速',
-    stall:'长时间无输出',account:'Windows 账户风险'}[first?.kind]
+  const notice={diagnostic:'本机诊断提醒',diff:'模型名称有差异',low:'套餐余量 ≤ '+prefs.low+'%',slow:'检测到持续降速',
+    stall:'长时间无输出',compact:'频繁压缩',disk:'磁盘空间持续减少',config:'配置保护异常',account:'Windows 账户风险'}[first?.kind]
   let message=filtered?empty.text:range==='active'?'暂无进行中的会话':'所选时间内暂无会话'
   if(loading) message=failed?'暂时读不到本机会话。请确认 Codex 已创建会话，侦探姬会自动重试。':'正在读取会话…'
   return <>
@@ -398,7 +400,7 @@ function useSmallWindow(){
   return small
 }
 
-export function App() {
+export function App({previewPrefs,openMini=false}) {
   const [appearance,setAppearance]=useState(initialAppearance)
   const [range,setRange] = useState('active')
   const [tab,setTab] = useState(0)
@@ -406,16 +408,17 @@ export function App() {
   const [paused,setPaused] = useState(reduced)
   useEffect(()=>setPaused(reduced),[reduced])
   const [combined,showTotal] = useState(true)
-  const [preview,setPreview] = useState(()=>!live&&location.hash==='#mini')
+  const [preview,setPreview] = useState(()=>!live&&(openMini||location.hash==='#mini'))
   const [watch,setWatch] = useState(null)
   const [data,selectRow] = useSessions(range)
   const [filters,setFilters]=useState(allSessions)
-  const center=useAlerts(data,desktop)
+  const center=useAlerts(data,desktop,live?undefined:previewPrefs)
   const {prefs}=center
   useEffect(()=>{
     if(!center.windows)return
     function receive({data}){
       if(data?.showIssues){
+        center.setIssue('account')
         center.setOpen(false)
         setTab(5)
       }
@@ -507,6 +510,7 @@ export function App() {
     setTarget(taskIdentity(session))
   }
   function navigate(next,stats='sessions',focus=null) {
+    if(next===5)center.setIssue(null)
     if(next===tab && !focus) return
     if(next===5||(tab===5&&next===0)){
       setTab(next)
@@ -539,12 +543,13 @@ export function App() {
     const {kind,session}=item
     center.markRead(item)
     center.setOpen(false)
-    if(kind==='account'){
+    if(['account','disk','config','diagnostic'].includes(kind)){
+      center.setIssue(item.topic??kind)
       setTab(5)
       return
     }
     setVisit(v=>v+1)
-    if(['done','stall'].includes(kind)){
+    if(['done','stall','compact'].includes(kind)){
       const matched=data.allRows?.find(s=>s.key===session.key)
       if(kind==='done'&&!isRemote(session)&&!matched){
         setPeriod(p=>({...p,hours:'24'}))
@@ -599,7 +604,7 @@ export function App() {
   const mini={table,combined,setCombined,paused,center,restore,followFromMini}
   if(tools.compact) return <>
     <MiniView {...mini} busy={!!tools.busy} error={tools.feedback?.error} updateVersion={tools.updateVersion}
-      closeWindow={framed?()=>command('close'):null}/>
+      frame={framed?desktop:null} closeWindow={framed?()=>command('close'):()=>restore(null)}/>
     {resize}
   </>
   const banner=!tools.view&&!tools.updateOpen&&!center.open&&!localPrompt&&!showPeaks&&<AlertBanner center={center} jump={jump} askActivity={tab===0}/>
@@ -609,7 +614,7 @@ export function App() {
     <div className="workspace" key={tab} onScrollCapture={rememberPosition}>
     {tab===0 ? <LiveView paused={paused||preview} {...{table,range,setRange,select,combined,setCombined,tools,filters,setFilters,center,dense,jump,
       listRef,reveal,banner}} openPeaks={()=>setShowPeaks(true)} goBack={origin?goBack:null}/> :
-      tab===5 ? <CommonIssues center={center}/> :
+      tab===5 ? <CommonIssues center={center} jump={jump}/> :
       tab===4 ? <Subscription {...{live,tools,billingDay,setBillingDay,prefs}} onState={setHistoryState}
         resets={table.failed?{state:'offline',events:[]}:table.resets}
         back={()=>navigate(0)}/> :

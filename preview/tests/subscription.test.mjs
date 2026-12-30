@@ -1,8 +1,17 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { unzipSync, strFromU8 } from 'fflate'
-import { demoPeriods, lastDay, monthDays, tokenLabel, monthlyMeter } from '../src/subscription.mjs'
+import { demoPeriods, lastDay, monthDays, tokenLabel, monthlyMeter, quotaCheckText } from '../src/subscription.mjs'
 import { reportFile } from '../src/insights.mjs'
+
+test('核对时间只取主动查询结果，断线和旧回报不标记为刚刚更新',()=>{
+  assert.equal(quotaCheckText({state:'ok',checked:100},String),'上次核对 100')
+  assert.equal(quotaCheckText({state:'checking',checked:100},String),'正在核对额度…')
+  assert.match(quotaCheckText({state:'failed',checked:100},String),/失败.*上次核对 100/)
+  assert.match(quotaCheckText({state:'account'},String),/账号/)
+  assert.match(quotaCheckText({state:'delayed'},String),/旧/)
+  assert.doesNotMatch(quotaCheckText({state:'unavailable'},String),/上次核对/)
+})
 
 test('local month dates include leap day and keep missing days distinct from zero',()=>{
   const days=monthDays({start:'2024-02-28',end:'2024-03-02'},[{day:'2024-02-29',count:1,tokens:0}])
@@ -53,6 +62,29 @@ test('subscription reports include complete periods, counters and coverage only'
     assert.ok(!csv.includes('private-name'))
     const sheet=strFromU8(unzipSync(reportFile(data,'xlsx'))['xl/worksheets/sheet1.xml'])
     assert.ok(sheet.includes(period==='months'?'月度用量':'周额度周期'))
-    if(period==='months') assert.match(sheet,/标准积分等值/)
+    if(period==='months') {
+      assert.match(sheet,/标准积分等值/)
+      assert.doesNotMatch(csv+sheet,/重置前剩余/)
+    }
+  }
+})
+
+test('周报和统计报表导出重置前剩余，区分进行中、用完、提前重置与缺失',()=>{
+  const items=[
+    {start:500,end:800,reset:800,remainingAtReset:89},
+    {start:400,end:500,reset:500,remainingAtReset:0},
+    {start:300,end:400,reset:700,early:true,remainingAtReset:26.6},
+    {start:200,end:300,reset:600,remainingAtReset:10},
+    {start:100,end:200,reset:200}
+  ]
+  for(const data of [{period:'weeks',now:600,items},
+    {start:0,end:600,synced:600,analysis:{days:[],models:[],cycles:items}}]){
+    const csv=reportFile(data,'csv').split('\r\n')
+    assert.match(csv.at(-6),/重置前剩余（%）/)
+    assert.deepEqual(csv.slice(-5).map(line=>line.split(',').at(-1)),['"—"','"0"','"26.6"','"—"','"—"'])
+    const sheet=strFromU8(unzipSync(reportFile(data,'xlsx'))['xl/worksheets/sheet1.xml'])
+    assert.match(sheet,/重置前剩余（%）/)
+    assert.match(sheet,/<v>26\.6<\/v><\/c><\/row>/)
+    assert.match(sheet,/<v>0<\/v><\/c><\/row>/)
   }
 })

@@ -7,9 +7,14 @@ from pathlib import Path
 
 import pefile
 
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from preview.artwork import ARTWORK_FILES
+
 
 def verify(folder):
-    for name in ("activity-id.txt", "device-sync.key", "device-sync-id.key"):
+    for name in ("activity-id.txt", "device-sync.key", "device-sync-id.key",
+                 "monitor-settings.json", "monitor-alerts.json"):
         if any(folder.rglob(name)):
             raise ValueError(f"Local {name} must not ship in the desktop app")
     exe = folder / "CodexDetective.exe"
@@ -21,12 +26,12 @@ def verify(folder):
     source = html+gzip.decompress(module) if module else html
     if b"data:image/png;base64," in source or b"data:image/webp;base64," in source or len(html)+len(module)>500_000:
         raise ValueError("Desktop startup page must load artwork separately")
-    for name in ("monitor.png","dragon.png","detective.png","lens-frame.webp","lens-expressions.webp"):
+    for name in ARTWORK_FILES:
         if name.encode() not in source or not (internal/"preview/public"/name).is_file():
             raise ValueError(f"Missing desktop artwork: {name}")
     # pricing.py reads the catalog on import, before the GUI can handle errors.
     for item in (internal / "preview" / "src" / "rates.json",
-                 exe, internal / "capture" / "CodexSpeedCapture.exe", internal / "assets" / "detective.ico",
+                 exe, internal / "relaunch.exe", internal / "capture" / "CodexSpeedCapture.exe", internal / "assets" / "detective.ico",
                  internal / "preview" / "usage_stream.py",
                  sdk / "WebView2Loader.dll", sdk / "Microsoft.Web.WebView2.Core.dll",
                  sdk / "Microsoft.Web.WebView2.WinForms.dll"):

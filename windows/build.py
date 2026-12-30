@@ -16,6 +16,7 @@ ROOT = HERE.parent
 if __name__ == "__main__":
     sys.path.insert(0, str(ROOT))
 from desktop_build import desktop_files, shared_licenses
+from preview.artwork import ARTWORK_FILES
 from updates import GITHUB_LATEST, INSTALLER, PORTABLE, UpdateChannel
 
 CACHE = ROOT / ".tokki-build"
@@ -83,16 +84,19 @@ def freeze(update_url=""):
     if not page.is_file() or "Codex 侦探姬" not in page.read_text("utf-8"):
         raise RuntimeError("请先运行 npm --prefix preview run offline")
     helper = CACHE / "CodexSpeedCapture.exe"
+    relaunch = CACHE / "relaunch.exe"
+    subprocess.run(["go", "build", "-trimpath", "-ldflags=-s -w -H=windowsgui", "-o", relaunch,
+                    "./windows/relaunch.go"], cwd=ROOT, check=True)
     subprocess.run(["go", "build", "-trimpath", "-o", helper, "./capture/main.go"],
                    cwd=ROOT, check=True)
     icon = ROOT / "assets" / "detective.ico"
     assets = desktop_files(page,CACHE/"desktop")
     files = [*sdk_files(), *tls_files(ssl.__file__), *((p,"preview/exports") for p in assets),
              *((ROOT / "preview/public" / name, "preview/public")
-               for name in ("monitor.png","dragon.png","detective.png","lens-frame.webp","lens-expressions.webp")),
+               for name in ARTWORK_FILES),
              (ROOT / "preview/usage_stream.py", "preview"),
              (ROOT / "preview/src/rates.json", "preview/src"),
-             (helper, "capture"), (icon, "assets"), (third_party(), "."),
+             (helper, "capture"), (relaunch, "."), (icon, "assets"), (third_party(), "."),
              (write_channel(CACHE, update_url), ".")]
     args = [sys.executable, "-m", "PyInstaller", "--windowed", "--onedir", "--noupx",
             "--name", "CodexDetective", "--icon", icon, "--version-file", HERE / "version.txt",

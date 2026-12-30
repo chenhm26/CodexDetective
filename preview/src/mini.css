@@ -23,6 +23,18 @@
   --height:min(216px,100dvh - 24px);
   border-radius:13px;
 }
+.mini-preview[data-size=cloud] {
+  --width:min(342px,100vw - 24px);
+  --height:min(228px,100dvh - 24px);
+}
+.mini-preview[data-size=tech] {
+  --width:min(280px,100vw - 24px);
+  --height:min(116px,100dvh - 24px);
+}
+.mini-preview[data-size=dial] {
+  --width:min(224px,100vw - 24px);
+  --height:min(212px,100dvh - 24px);
+}
 .mini-preview::backdrop { background:#1112154d; }
 @media(prefers-reduced-transparency:no-preference) {
   .mini-preview::backdrop { backdrop-filter:blur(5px); }
@@ -46,6 +58,30 @@ main.mini {
 .mini button,.mini-bar,.mini-quota,.mini-bottom,.mini-scope,.mini-scope>span { display:flex; align-items:center; }
 .mini button { border-radius:9px; gap:6px; min-height:30px; padding-inline:7px; }
 .mini button:hover { background:var(--hover); }
+/* Leave the layout and hit boxes fixed. Only the glyphs move. */
+#root [data-mini-tools=idle]:not([data-instrument]) button:is(.restore,.mini-style,.mini-close) {
+  opacity:0;
+  pointer-events:none;
+}
+@media (prefers-reduced-motion:no-preference) {
+  [data-mini-tools] .mini-style { --tool-lag:18ms; }
+  [data-mini-tools] .mini-close { --tool-lag:36ms; }
+  #root [data-mini-tools]:not([data-instrument]) button:is(.restore,.mini-style,.mini-close) {
+    transition:opacity 120ms ease-in 75ms;
+  }
+  #root [data-mini-tools=shown]:not([data-instrument]) button:is(.restore,.mini-style,.mini-close) {
+    transition:opacity 155ms cubic-bezier(.2,.75,.3,1) var(--tool-lag,0ms);
+  }
+  #root [data-mini-tools]:not([data-instrument]) button:is(.restore,.mini-style,.mini-close)>svg {
+    transition:transform 120ms ease-in 75ms;
+  }
+  #root [data-mini-tools=idle]:not([data-instrument]) button:is(.restore,.mini-style,.mini-close)>svg {
+    transform:translateY(2px) scale(.86);
+  }
+  #root [data-mini-tools=shown]:not([data-instrument]) button:is(.restore,.mini-style,.mini-close)>svg {
+    transition:transform 155ms cubic-bezier(.2,.75,.3,1) var(--tool-lag,0ms);
+  }
+}
 .mini-bar,.mini-bottom { grid-column:1/-1; justify-content:space-between; gap:5px; font-size:13px; }
 .mini-bar { padding:3px 8px 0; color:var(--text); }
 .mini-scope-toggle { min-width:0; font-weight:600; color:var(--ink); }
@@ -53,11 +89,49 @@ main.mini {
 .mini-scope-toggle svg:last-child { width:13px; color:var(--muted); }
 .mini button.mini-switch { margin-left:auto; flex:none; gap:4px; color:var(--accent); font-weight:550; }
 .mini .restore { width:30px; flex:none; justify-content:center; }
-.mini-bar :is(.restore,.mini-close) {
+.mini-bar :is(.restore,.mini-style,.mini-close) {
   width:27px; min-height:26px; aspect-ratio:1; padding:0; border-radius:50%; flex:none;
   justify-content:center; color:var(--text); background:var(--field);
 }
 .mini-bar .mini-close:hover { color:white; background:#c42b39; }
+.mini-bar .mini-style { color:var(--accent); }
+.mini-styles .mini-bar strong { flex:1; color:var(--ink); font-weight:600; }
+.mini-styles .mini-bar button { justify-content:center; min-height:26px; }
+.mini-styles .week-sun { font-size:12px; gap:4px; }
+.mini-styles .week-art { width:34px; }
+@container mini (width < 210px) {
+  .mini-styles .week-sun { font-size:11px; gap:2px; }
+  .mini-styles .week-art { width:20px; }
+}
+.style-options { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); flex:1; align-items:stretch; padding:5px; gap:4px; }
+.mini .style-options button {
+  display:flex; flex-direction:column; align-items:center; justify-content:center; position:relative;
+  font-size:13px; padding:0; border-radius:12px; gap:6px; color:var(--ink);
+}
+.style-options button svg:first-child { width:23px; height:23px; color:var(--muted); }
+.style-options button[aria-pressed=true] svg:first-child { color:inherit; }
+.mini .style-options button[aria-pressed=true] { background:var(--selection); color:var(--accent); font-weight:600; }
+.style-options button svg:last-child:not(:first-child) { position:absolute; right:9%; top:10%; }
+.mini-styles button:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
+@container mini (width < 320px) {
+  .mini .style-options button { font-size:12px; gap:4px; min-height:26px; }
+  .style-options button svg:first-child { width:18px; height:18px; }
+  .style-options button svg:last-child:not(:first-child) { width:12px; height:12px; right:2px; top:3px; }
+}
+@container mini (width < 285px) and (height >= 175px) {
+  .style-options { grid-template-columns:1fr; grid-template-rows:repeat(5,minmax(28px,1fr)); gap:1px; overflow:auto; }
+  .mini .style-options button { flex-direction:row; justify-content:flex-start; padding-inline:11px; gap:9px; }
+  .style-options button svg:first-child { width:17px; height:17px; }
+  .style-options button svg:last-child:not(:first-child) { position:static; margin-left:auto; }
+}
+@container mini (width < 285px) and (height < 175px) {
+  .style-options { padding:3px; gap:1px; }
+  .mini .style-options button { font-size:11px; }
+  .style-options button svg:last-child:not(:first-child) { width:11px; height:11px; }
+}
+@container mini (width < 336px) {
+  .mini .mini-bar:has(.mini-style) .mini-grip { display:none; }
+}
 .mini-reading { padding-left:var(--pad); min-width:0; align-self:center; }
 .mini-project,.mini-task-info small { display:flex; align-items:center; gap:5px; font-size:12px; color:var(--muted); }
 .mini-project { line-height:17px; font-size:13px; font-weight:550; color:var(--text); }
@@ -142,6 +216,7 @@ main.mini {
 .mini-feed .alert-group .alert-item .alert-copy strong { font-size:12px; }
 .mini-feed p { color:var(--muted); text-align:center; font-size:13px; margin:17cqh 0; }
 .mini-tasks .mini-bar { gap:6px; padding:4px 10px 4px 4px; font-size:12px; }
+.mini-tasks .mini-bar .mini-close { order:1; }
 .mini-tasks label {
   display:flex; align-items:center; flex:1; min-width:0; gap:5px; height:28px;
   border:1px solid transparent; background:var(--field); border-radius:9px; padding:0 7px;
@@ -265,6 +340,8 @@ main.mini {
   .mini-preview[data-size=small] { --width:min(232px,100vw - 24px); --height:min(272px,100dvh - 24px); }
   .mini-preview[data-size=small] main.mini { grid-template-rows:44px 1fr 44px; }
   .mini-preview[data-size=small] .mini-dial { max-width:60px; }
+  .mini-preview[data-size=tech] { --width:min(344px,100vw - 24px); --height:148px; }
+  .mini-preview[data-size=dial] { --width:min(308px,100vw - 24px); --height:min(292px,100dvh - 24px); }
   .mini-preview button { min-height:40px; }
   .mini-preview .restore,.mini-preview .mini-inbox button:has(>svg:only-child) { width:42px; justify-content:center; }
   .mini-preview .mini-tasks label { height:36px; }

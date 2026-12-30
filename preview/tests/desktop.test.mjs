@@ -42,7 +42,7 @@ test('Linux 只接受独立窗口在主文档注入的通道',()=>{
   host.codexDetective={postMessage:value=>sent.push(value)}
   const bridge=desktopBridge(host,flags)
   assert.equal(bridge.platform,'linux')
-  bridge.postMessage({id:8,action:'update.deb'})
-  assert.deepEqual(sent,[JSON.stringify({id:8,action:'update.deb'})])
+  bridge.postMessage({id:8,action:'update.restart',confirm:true})
+  assert.deepEqual(sent,[JSON.stringify({id:8,action:'update.restart',confirm:true})])
   assert.equal(desktopBridge(host,{...flags,desktop:'0'}),null)
 })

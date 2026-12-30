@@ -41,6 +41,46 @@ class LiveTests(unittest.TestCase):
         self.s.feed(event(16,"task_complete",turn_id="after"))
         self.assertEqual(row(self.s,self.reports,17)["outcome"],"complete")
 
+    def test_anonymous_tail_compaction_uses_only_exact_matching_replay(self):
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "rollout-abc.jsonl"
+        path.write_bytes(event(1, "task_started", turn_id="t1") + usage(2, 10, 10)
+                         + record(20, "response_item", {"text": "x" * 550000})
+                         + record(270, "response_item", {"text": "waiting"})
+                         + event(350, "context_compacted") + usage(354, 10, 20)
+                         + event(520, "context_compacted") + usage(524, 10, 30)
+                         + event(870, "context_compacted") + usage(874, 10, 40))
+        live, full = Session("abc"), Session("abc")
+        live.read(path, 900)
+        full.read(path, 900, full=True)
+        self.assertEqual(row(live, self.reports, 900, full=full)["compaction"]["count"], 3)
+        # A missing turn total blocks cost reconstruction, not confirmed compactions.
+        live.total = None
+        self.assertEqual(row(live, self.reports, 900, full=full)["compaction"]["count"], 3)
+        with path.open("ab") as stream:
+            stream.write(event(890, "task_complete", turn_id="t1"))
+        live.read(path, 900)
+        self.assertIsNone(row(live, self.reports, 900, full=full)["compaction"])
+
+    def test_older_replay_does_not_mask_a_new_live_compaction(self):
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "rollout-abc.jsonl"
+        path.write_bytes(event(1, "task_started", turn_id="t1") + event(50, "context_compacted")
+                         + usage(55, 10, 10) + event(100, "context_compacted"))
+        live, full = Session("abc"), Session("abc")
+        full.read(path, 120, full=True)
+        with path.open("ab") as stream:
+            stream.write(event(130, "context_compacted"))
+        live.read(path, 132)
+        self.assertEqual(row(live, self.reports, 132, full=full)["compaction"]["count"], 3)
+
+    def test_only_compaction_statistics_reach_the_live_view(self):
+        for t in (6, 16, 26):
+            self.s.feed(record(t, "compacted", dict(message="hidden content", compaction_response_id="private-"+str(t))))
+        self.s.feed(usage(30, 7, 127, turn="private-turn"))
+        view = row(self.s, self.reports, 31)
+        self.assertEqual(view["compaction"], {"count": 3, "auto": False, "at": 26})
+        self.assertNotIn("private-", json.dumps(view))
+        self.assertNotIn("hidden content", json.dumps(view))
+
     def test_missing_model_is_not_filled_from_client(self):
         view = row(self.s,self.reports,8)
         self.assertEqual((view["requested"],view["reported"],view["rate"],view["batch"]),
@@ -273,6 +313,15 @@ class LiveTests(unittest.TestCase):
         self.assertEqual(view["meter"],dict(plan="pro",at=50,minutes=10080,used=22))
         self.assertIsNone(snapshot(m,100,[],report)["meter"])
         self.assertNotIn("balance",json.dumps(view))
+
+    def test_week_confirmation_follows_the_active_week_even_if_the_short_meter_is_primary(self):
+        report = dict(plan="pro",at=50,identified=True,weekConfirmedAt=42,windows=[
+            dict(reset=90,used=2,minutes=10080),dict(reset=95,used=70,minutes=300)])
+        m = SimpleNamespace(sessions={},reports=self.reports)
+        view = snapshot(m,60,[],report)
+        self.assertEqual(view["meter"]["minutes"],300)
+        self.assertEqual([w.get("weekConfirmedAt") for w in view["meters"]],[42,None])
+        self.assertNotIn("weekConfirmedAt",json.dumps(snapshot(m,91,[],report)))
 
     def test_local_origin_required(self):
         headers = {"Host":"127.0.0.1:5279","X-Codex-Monitor":"1","Sec-Fetch-Site":"same-origin"}

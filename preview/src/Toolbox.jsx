@@ -1,5 +1,6 @@
 import { useEffect } from 'react'
-import { Button } from 'framework7-react'
+import { Button, Progressbar } from 'framework7-react'
+import 'framework7/components/progressbar/css'
 import { useModal } from './Dialog.jsx'
 import { ArrowLeft, ChevronRight, CircleArrowDown, FileInput, FileSearch, Pin, Radio, ScanSearch, Wrench, X } from 'lucide-react'
 import { sessionLabel } from './sessions.mjs'
@@ -23,7 +24,7 @@ export function ToolButtons({tools}) {
       <Radio/><span>{captureLabel(tools)}</span>
     </button>
     {tools.desktop&&<button className="desktop-tools" aria-label="会话工具"
-      title={available?'会话工具 · 发现新版本 '+tools.update.version:'会话工具 · 会话明细、置顶与检查更新'}
+      title={available?'会话工具 · 更新已就绪 '+tools.update.version:'会话工具 · 会话明细、置顶与检查更新'}
       onClick={()=>tools.open('tools')}>
       {available?<CircleArrowDown className="new-version" aria-label="有新版本"/>:<Wrench/>}<span>会话工具</span>
     </button>}
@@ -34,37 +35,35 @@ const updateLabels={
   checking:'正在检查更新…',current:'已是最新版',unpublished:'暂无公开版本，请稍后再试。',
   unavailable:'新版本暂无适用的安装包。',failed:'检查失败，请检查网络后重试。',
 }
-const packages={
-  'update.save':['下载安装包','从托盘退出侦探姬，再运行安装包。'],
-  'update.zip':['下载免安装版','从托盘退出侦探姬，再解压到新目录。'],
-  'update.deb':['下载 DEB','退出侦探姬，再用系统软件安装器打开 DEB 文件。'],
-  'update.dmg':['下载 DMG','退出侦探姬，打开 DMG，将新版拖入「应用程序」。'],
-}
 
-export function SoftwareUpdate({tools:{update,busy,send}}) {
-  const {state,actions,version,progress,saved,error}=update
+export function SoftwareUpdate({tools}) {
+  const {update,busy,send,linux,updateOpen,setUpdateOpen,open}=tools
+  const {state,version,progress=0,error}=update
   const checking=state==='checking'||busy==='update.check'
-  const downloading=busy in packages
   const retry=['failed','unpublished','unavailable'].includes(state)
+  const ready=state==='ready'
+  const preparing=state==='preparing'
+  const applying=state==='applying'
   const locked=checking||!!busy
-  function actionButton(action,label) {
-    return <Button key={action} type="button" disabled={locked} aria-disabled={locked}
-      onClick={()=>{if(!locked)send(action)}}>{label}</Button>
-  }
   return <section className="software-update" aria-label="软件更新">
     <div className="version-line">
-      <span>Codex 侦探姬 0.2.31 · 非官方工具</span>
-      {actionButton('update.check',checking?'正在检查…':retry?'重试':'检查更新')}
+      <span>Codex 侦探姬 0.2.35 · 非官方工具</span>
+      {!ready&&!preparing&&!applying&&<Button type="button" disabled={locked} aria-disabled={locked}
+        onClick={()=>{if(!locked)send('update.check')}}>{checking?'正在检查…':retry?'重试':'检查更新'}</Button>}
     </div>
     <div role="status">
-      {downloading?<span>{progress==null?'请选择保存位置…':'正在下载并校验 '+progress+'%'}</span>:
-        saved?<span>已校验并保存 {version}。{packages[saved][1]}</span>:
-        state==='available'?<strong>发现新版本 {version}</strong>:updateLabels[state]}
+      {ready?<><strong>{version} 已准备好</strong>
+        <p>重启侦探姬后将使用新版。Codex 会继续运行。{linux&&'系统可能要求管理员授权。'}</p></>:
+        preparing?<span>{progress<100?'正在下载更新 '+version+' · '+progress+'%':'正在验证并准备新版…'}</span>:
+        applying?'正在应用更新，完成后将自动重启侦探姬…':!error&&updateLabels[state]}
     </div>
-    {state==='available'&&!downloading&&<div className="update-links">
-      {actions.map(action=>actionButton(action,packages[action][0]))}
-    </div>}
+    {preparing&&<Progressbar progress={progress} role="progressbar" aria-label="下载进度" aria-valuenow={progress}/>}
     {error&&<p role="alert" className="warning">{error}</p>}
+    {ready&&<div className="tool-actions">
+      <button className="secondary" onClick={()=>updateOpen?setUpdateOpen(false):open(null)}>稍后</button>
+      <button className="primary" disabled={locked}
+        onClick={e=>{if(e.isTrusted)send('update.restart',{confirm:true})}}>确认重启</button>
+    </div>}
   </section>
 }
 

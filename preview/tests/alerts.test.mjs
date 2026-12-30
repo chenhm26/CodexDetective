@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { accountStep, alertStep, defaults, notification, quotaLow, alertGroups, alertDigest, miniNotice, bannerEnabled, filterAlerts } from '../src/alerts.mjs'
+import { healthAlerts, storageSize, accountStep, alertStep, defaults, notification, quotaLow, alertGroups, alertDigest, miniNotice, bannerEnabled, filterAlerts } from '../src/alerts.mjs'
 
 const row={key:'a',name:'示例',finished:false,at:600,startedAt:500}
 const view=(time,s=row,opts={})=>({time,allRows:[s],...opts})
@@ -8,6 +8,62 @@ const init=alertStep(null,view(900),defaults)
 const step=(prev,data,prefs=defaults)=>alertStep(prev,data,prefs)
 const kinds=state=>state.events.map(e=>e.kind)
 const complete={...row,finished:true,endedAt:901,outcome:'complete'}
+
+test('本机风险按问题定位，静音和停止检查都不发系统通知',()=>{
+  const sample={checks:{items:{git:{risk:true,summary:'空闲仍繁忙'},network:{risk:false}}}}
+  const items=healthAlerts(sample,defaults)
+  assert.equal(items[0].topic,'git')
+  assert.match(items[0].detail,/后台资源占用/)
+  assert.equal(notification(items,{...defaults,system:true,muteUntil:100},90),null)
+  assert.equal(miniNotice(items,true).kind,'diagnostic')
+  assert.deepEqual(healthAlerts(sample,{...defaults,disabled:['diagnostic']}),[])
+})
+
+test('进程多只提醒来源未确定，避免让用户误停某个工具',()=>{
+  const checks={items:{mcp:{risk:true,summary:'26 个 Node 进程'}}}
+  const [warning]=healthAlerts({checks},defaults)
+  assert.equal(warning.topic,'mcp')
+  assert.match(warning.detail,/进程较多.*来源待确认/)
+  assert.doesNotMatch(warning.detail,/MCP|Node|停用/)
+})
+
+const newWeek=(time,at,patch={})=>view(time,row,{meters:[
+  {minutes:300,at:time,used:78},
+  {plan:'pro',minutes:10080,at:time,used:7,identified:true,weekConfirmedAt:at,...patch}
+]})
+test('正常到期后的空档和提前重置都等周回报，未触及低额度线也可庆祝',()=>{
+  const waiting=step(init,view(901,row,{resets:{forecast:null,restoredAt:901}}))
+  assert.ok(!waiting.weekReset)
+  const first=step(waiting,newWeek(904,902))
+  assert.equal(first.weekReset,902)
+  assert.deepEqual(first.events,[])
+  const poll=step(first,newWeek(905,902))
+  assert.ok(!poll.weekReset)
+  const gap=step(poll,view(906))
+  assert.ok(!step(gap,newWeek(907,902)).weekReset)
+  assert.equal(step(gap,newWeek(907,907)).weekReset,907)
+})
+test('启动、离线重连、历史补读、未知账号和非周窗口均不补播',()=>{
+  const first=step(null,newWeek(902,902))
+  const retry=step(init,{...view(901),failed:true})
+  for(const state of [first,step(first,newWeek(903,902)),step(retry,newWeek(905,904)),
+    step(init,newWeek(960,960)),step(init,newWeek(902,895)),step(init,newWeek(902,903)),
+    step(init,newWeek(902,902,{identified:false})),step(init,newWeek(902,902,{minutes:300})),
+    step(init,newWeek(902,902,{minutes:43200}))])assert.ok(!state.weekReset)
+})
+test('停用额度恢复时消耗这次重置，重新打开或改阈值不会重播',()=>{
+  const data=newWeek(902,901)
+  const off=step(init,data,{...defaults,disabled:['restored']})
+  assert.ok(!off.weekReset)
+  assert.ok(!step(off,data).weekReset)
+})
+test('同时恢复短窗和周额度时只替换周横幅，保留两项未读',()=>{
+  const low=newWeek(900,850)
+  for(const m of low.meters)m.used=98
+  const next=step(step(null,low),newWeek(901,901))
+  assert.deepEqual(kinds(next),['restored','restored'])
+  assert.deepEqual(next.recent.map(e=>!!e.weekReset),[false,true])
+})
 
 const local=(failures,threshold=10,locked=false)=>({state:'local',failures,threshold,locked})
 test('会话断开后两种小窗仍可提示独立的本机风险，隐藏过时的任务提醒',()=>{
@@ -56,6 +112,7 @@ test('未知计数、未知阈值、没有锁定策略和读取中断均不猜�
 test('浏览器线索只留在窗口中，系统通知遵守静音和关闭选择',()=>{
   const risk=accountStep(null,{...local(3),browser:'Chrome'})
   assert.match(risk.item.detail,/Chrome/)
+  assert.match(accountStep(null,local(7,10)).item.detail,/还差 3 次/)
   const events=[risk.item]
   assert.equal(filterAlerts(events,'Windows',false,[]).length,1)
   assert.equal(notification(events,defaults,1),null)
@@ -63,6 +120,22 @@ test('浏览器线索只留在窗口中，系统通知遵守静音和关闭选�
   assert.equal(notification(events,prefs,1),'account')
   assert.equal(notification(events,{...prefs,disabled:['account']},1),null)
   assert.equal(notification(events,{...prefs,muteUntil:10},1),null)
+})
+
+test('同轮频繁压缩只弹出一次，未知来源不推断为自动，切换任务重新计数',()=>{
+  const compressed={...row,compaction:{count:3,at:901,auto:false}}
+  const a=step(init,view(901,compressed))
+  assert.deepEqual(kinds(a),['compact'])
+  assert.match(a.current[0].detail,/3 次/)
+  assert.doesNotMatch(a.current[0].detail,/自动|死循环/)
+  const b=step(a,view(903,row))
+  assert.deepEqual(kinds(step(b,view(905,compressed))),[])
+  const next={...compressed,startedAt:904,compaction:{count:4,at:905,auto:true}}
+  const c=step(a,view(905,next))
+  assert.deepEqual(kinds(c),['compact'])
+  assert.match(c.current[0].detail,/自动/)
+  assert.deepEqual(kinds(step(init,view(901,compressed),{...defaults,disabled:['compact']})),[])
+  assert.deepEqual(kinds(step(init,view(901,{...compressed,finished:true}))),[])
 })
 
 test('提醒按项目、设备、类别和收藏组合过滤，保持消息原有顺序',()=>{
@@ -161,4 +234,53 @@ test('recovery requires a newer, fresh report on the same account and window',()
   for(const patch of [{at:895},{identified:false},{minutes:10080},{since:901},{plan:'other'}])
     assert.deepEqual(kinds(change(patch)),[])
   assert.equal(step(null,view(2000,complete,{meter})).current.length,0)
+})
+
+test('开启本机诊断后，无备份时也能提醒语法错误，等待文件稳定并尊重关闭设置',()=>{
+  const config={state:'invalid',message:'语法错误',enabled:false,settled:true}
+  const checks={at:123,items:{}}
+  assert.equal(healthAlerts({config,checks},defaults)[0]?.kind,'config')
+  assert.deepEqual(healthAlerts({config:{...config,settled:false},checks},defaults),[])
+  assert.deepEqual(healthAlerts({config,checks},{...defaults,disabled:['diagnostic']}),[])
+})
+
+test('磁盘预警和配置风险不依赖会话列表，不抢在写入完成前报错',()=>{
+  const disk={rows:[{key:'logs',label:'日志',risk:true,growth:310*2**20,free:300*2**20},
+    {key:'trace',label:'跟踪',risk:false}]}
+  const config={state:'invalid',message:'文件损坏',enabled:true,settled:true}
+  const current=healthAlerts({disk,config},defaults)
+  assert.equal(healthAlerts({config:{enabled:true,state:'unavailable',message:'文件超限'}},defaults)[0]?.detail,'文件超限')
+  assert.deepEqual(current.map(a=>a.kind),['disk','config'])
+  assert.match(current[0].detail,/310 MiB.*300 MiB/)
+  assert.equal(miniNotice(current,true).kind,'many')
+  assert.deepEqual(healthAlerts({disk,config},{...defaults,disabled:['disk','config']}),[])
+  for(const detail of [{settled:false},{state:'empty'},{enabled:false}]){
+    assert.deepEqual(healthAlerts({config:{...config,...detail}},defaults),[])
+  }
+  assert.equal(storageSize(null),'—')
+  assert.equal(storageSize(0),'0 B')
+  assert.equal(storageSize(-1024),'-1 KiB')
+})
+
+test('仅收藏任务弹出时按收藏键筛选，未收藏任务仍保留未读记录',()=>{
+  const prefs={...defaults,pinnedOnly:true,pins:['b'],system:true}
+  const first=step(null,{time:900,allRows:[row,{...row,key:'b'}]},prefs)
+  const next=step(first,{time:901,allRows:[complete,{...complete,key:'b',origin:'remote-control'}]},prefs)
+  assert.deepEqual(kinds(next),['done','done'])
+  assert.equal(next.recent.length,2)
+  assert.equal(notification(next.events,prefs,901),'done')
+  assert.equal(notification(next.events,{...prefs,pins:[]},901),null)
+  assert.equal(notification(next.events,{...prefs,pinnedOnly:false},901),'many')
+  assert.equal(notification(next.events,{...prefs,disabled:['done']},901),null)
+  assert.equal(notification(next.events,{...prefs,muteUntil:902},901),null)
+})
+
+test('收藏限制不隐藏额度、速度和本机风险，不把未收藏任务计入合并通知',()=>{
+  const prefs={...defaults,pinnedOnly:true,pins:['b'],system:true}
+  for(const kind of ['low','restored','slow','account','disk','config']){
+    const events=[{kind,session:null},{kind:'compact',session:{key:'a'}}]
+    assert.equal(notification(events,prefs,600),kind)
+    assert.equal(notification(events,{...prefs,disabled:[kind]},600),null)
+    assert.equal(notification(events,{...prefs,pins:['a']},600),'many')
+  }
 })

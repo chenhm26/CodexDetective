@@ -1,5 +1,5 @@
 import { strToU8, zipSync } from 'fflate'
-import { costs, cycleStatus, weeklyTokens } from './quota.mjs'
+import { costs, cycleStatus, resetRemaining, weeklyTokens } from './quota.mjs'
 import { lastDay } from './subscription.mjs'
 
 export function pace(w,now) {
@@ -31,23 +31,25 @@ function summary(data) {
     return [
       ['Codex 侦探姬',months?'月度用量':'周额度周期',months?'每月 '+data.anchor+' 日起算':'按实际重置分段','本机与远程实测'],
       ['周期开始',months?'末日（含）':'结束或预计重置','状态','批次','已知输入（含缓存）','缓存读取','缓存写入',
-        '输出','已知总 tokens','API 等值 USD','未计价批次','范围',...(months?['标准积分等值']:[])],
+        '输出','已知总 tokens','API 等值 USD','未计价批次','范围',months?'标准积分等值':'重置前剩余（%）'],
       ...data.items.map(c=>[months?c.start:localTime(c.start),months?lastDay(c.end):localTime(c.end),
         months?(c.active?'进行中':'已结束'):cycleStatus(c,data.now),c.count,c.inputs,c.cached,c.writes,c.tokens,
         c.count?(c.inputs??0)+c.tokens:null,c.usd,c.count-c.priced,
-        c.partial||c.accounted<c.count?'部分记录':'已读记录',...(months?[c.credits]:[])])
+        c.partial||c.accounted<c.count?'部分记录':'已读记录',months?c.credits:resetRemaining(c,data.now)])
     ]
   }
   const {days,models,cycles=[]}=data.analysis
+  const now=data.synced??data.end
   return [
     ['Codex 侦探姬',localTime(data.start),localTime(data.end)],
     ['日期','批次','输出 tokens','已核对','有差异','API 等值 USD','请求模型','未计价批次'],
     ...days.map(d=>[d.day,d.count,d.tokens,d.checked,d.diff,dayPrice(d),d.models.join(' / '),d.count-(d.priced??0)]),
     [],['请求模型','批次','输出 tokens','有计时','中位 tok/s','平均 tok/s','峰值 tok/s','已核对','有差异','API 等值 USD','未计价批次'],
     ...models.map(m=>[m.model,m.count,m.tokens,m.timed,m.median,m.avg,m.peak,m.checked,m.diff,m.usd,m.count-(m.priced??0)]),
-    [],['周额度周期（与所选时段相交的整期）','结束或预计重置','状态','批次','输入（含缓存）','缓存读取','缓存写入','输出','总 tokens','API 等值 USD','未计价批次','范围'],
-    ...cycles.map(c=>[localTime(c.start),localTime(c.end),cycleStatus(c,data.synced??data.end),
-      c.count,c.inputs,c.cached,c.writes,c.tokens,weeklyTokens(c),c.usd,c.count-c.priced,c.partial?'部分记录':'已读记录'])
+    [],['周额度周期（与所选时段相交的整期）','结束或预计重置','状态','批次','输入（含缓存）','缓存读取','缓存写入','输出','总 tokens','API 等值 USD','未计价批次','范围','重置前剩余（%）'],
+    ...cycles.map(c=>[localTime(c.start),localTime(c.end),cycleStatus(c,now),
+      c.count,c.inputs,c.cached,c.writes,c.tokens,weeklyTokens(c),c.usd,c.count-c.priced,c.partial?'部分记录':'已读记录',
+      resetRemaining(c,now)])
   ]
 }
 

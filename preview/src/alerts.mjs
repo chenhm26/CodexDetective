@@ -1,8 +1,53 @@
 import { elapsed, isRemote, matchesSearch, modelIssue, outputAt, sessionLabel, taskDetail, taskIdentity } from './sessions.mjs'
 import { windowName } from './quota.mjs'
 
-export const defaults={density:'auto',pins:[],system:false,low:10,stall:5,muteUntil:0,disabled:[]}
-export const categories={done:'任务完成',stall:'长时间无输出',diff:'模型名称不同',slow:'持续降速',low:'额度偏低',restored:'额度恢复',account:'Windows 账户风险'}
+export const defaults={density:'auto',pins:[],pinnedOnly:false,system:false,low:10,stall:5,muteUntil:0,disabled:[]}
+export const categories={diagnostic:'本机诊断',done:'任务完成',stall:'长时间无输出',compact:'频繁压缩',diff:'模型名称不同',slow:'持续降速',low:'额度偏低',restored:'额度恢复',account:'Windows 账户风险',disk:'磁盘空间持续减少',config:'配置保护异常'}
+
+export const deviceKinds=['account','disk','config','diagnostic']
+export const problemNames={account:'账户风险',disk:'磁盘空间',config:'配置文件',compact:'任务反复整理上下文',
+  network:'连接与重试',history:'会话记录',git:'后台资源占用',mcp:'外部工具异常',sandbox:'Windows 沙箱',
+  encoding:'中文乱码保护',rules:'Codex 规则检查',trees:'项目副本异常'}
+
+export function findingText(topic,item){
+  if(!item||item.unavailable)return item?.summary
+  if(topic==='mcp')return item.risk?'后台进程较多，来源待确认':item.pending?'等待复查':'未见异常'
+  if(topic==='trees')return item.risk?'路径待核对':'未见异常'
+  if(topic==='rules'&&!item.risk&&item.summary?.startsWith('AGENTS.'))return '已找到全局规则'
+  return item.summary
+}
+
+export function storageSize(value){
+  if(!Number.isFinite(value))return '—'
+  const units=['B','KiB','MiB','GiB','TiB']
+  let n=value,index=0
+  while(Math.abs(n)>=1024&&index<units.length-1){n/=1024;index++}
+  return Number(n.toFixed(1))+' '+units[index]
+}
+
+export function healthAlerts({disk,config,checks},prefs){
+  const result=[]
+  if(!prefs.disabled.includes('disk')){
+    for(const row of disk?.rows??[]){
+      if(row.risk)result.push({kind:'disk',id:'disk-'+row.key,
+        detail:row.label+' 增加 '+storageSize(row.growth)+'，磁盘剩余 '+storageSize(row.free)})
+    }
+  }
+  const monitorConfig=config?.enabled||checks?.at&&!prefs.disabled.includes('diagnostic')
+  const configFailed=monitorConfig&&(config?.state==='unavailable'||(config?.settled&&config.state==='invalid'))
+  if(!prefs.disabled.includes('config')&&(config?.error||configFailed)){
+    result.push({kind:'config',id:'config',detail:config.error||config.message})
+  }
+  if(!prefs.disabled.includes('diagnostic')){
+    for(const [topic,item] of Object.entries(checks?.items??{})){
+      if(item.risk&&Object.hasOwn(problemNames,topic)){
+        const label=topic==='mcp'?'':problemNames[topic]+' · '
+        result.push({kind:'diagnostic',id:'diagnostic-'+topic,topic,detail:label+findingText(topic,item)})
+      }
+    }
+  }
+  return result
+}
 
 // The native account sampler runs independently of the session feed, even when no task is active.
 export function accountStep(previous,sample){
@@ -19,7 +64,8 @@ export function accountStep(previous,sample){
   const level=locked?3:failures===0?0:near?2:1
   const count=known?'验证失败 '+failures+(limit?' / '+threshold:'')+' 次':'失败次数未知'
   const message=locked?'账户已锁定':limit&&failures>=threshold?'已达锁定阈值':level===2?'接近锁定阈值':'请暂停浏览器测试'
-  const detail=[browser,locked&&message,count,!locked&&message].filter(Boolean).join(' · ')
+  const left=!locked&&limit&&threshold>failures?'还差 '+(threshold-failures)+' 次':''
+  const detail=[browser,locked&&message,count,left,!locked&&message].filter(Boolean).join(' · ')
   const item=level?{kind:'account',id:'account',detail}:null
   return {...sample,level,item,notify:level>prior}
 }
@@ -64,14 +110,20 @@ export function alertDigest(events){
   return {kind,title,detail}
 }
 
+// Filter before grouping. Quota, aggregate speed and device risks do not belong to a task.
+export function popupEvents(events,prefs) {
+  return events.filter(e=>!prefs.disabled.includes(e.kind)&&
+    (!prefs.pinnedOnly||!e.session||prefs.pins.includes(e.session.key)))
+}
+
 export function notification(events,prefs,now) {
   if(!prefs.system||prefs.muteUntil>now) return null
-  const enabled=events.filter(e=>!prefs.disabled.includes(e.kind))
+  const enabled=popupEvents(events,prefs)
   return enabled.length>1?'many':enabled[0]?.kind??null
 }
 
 export function miniNotice(items,failed){
-  const visible=failed?items.filter(e=>e.kind==='account'):items
+  const visible=failed?items.filter(e=>deviceKinds.includes(e.kind)):items
   return visible.length?alertDigest(visible):null
 }
 
@@ -93,12 +145,16 @@ export function alertStep(previous,data,prefs) {
   if(failed||!allRows||!time) return state
   state.ready=true
   const continuous=previous?.ready&&time>=previous.time&&time-previous.time<30
+  // Start at the first live sample. The previous meter may expire before the
+  // new week is observed, and rebuilding history can deliver a report late.
+  state.weekSeen=continuous?previous.weekSeen:time
   function add(list,kind,id,detail,row=null){
     if(prefs.disabled.includes(kind)) return
     const session=taskIdentity(row)
     const item={kind,id:kind+'-'+id,detail,session,time}
     if(kind==='stall') item.wait=time-outputAt(row)
     list.push(item)
+    return item
   }
 
   // Between expiry and the next report there is no active meter. Keep the last
@@ -110,14 +166,30 @@ export function alertStep(previous,data,prefs) {
     if(!freshMeter(m,time)) continue
     const id=meterID(m),prior=state.meters.get(id)
     state.meters.set(id,m)
+    const confirmed=m.weekConfirmedAt
+    if(m.minutes===10080&&m.identified===true&&Number.isFinite(confirmed)&&
+        confirmed>state.weekSeen&&confirmed<=m.at){
+      state.weekSeen=confirmed
+      if(!prefs.disabled.includes('restored')) state.weekReset=confirmed
+    }
     if(quotaLow(m,time,prefs)) add(current,'low',id,remaining(m))
     else if(continuous&&m.used<100-prefs.low&&prior?.used>=100-prefs.low&&m.at>prior.at&&m.since===prior.since&&
-        m.identified!==false&&prior.identified!==false) add(recent,'restored',id+'-'+m.at,remaining(m))
+        m.identified!==false&&prior.identified!==false){
+      const item=add(recent,'restored',id+'-'+m.at,remaining(m))
+      if(item&&state.weekReset&&m.minutes===10080) item.weekReset=true
+    }
   }
   for(const row of allRows){
     const {key,startedAt,endedAt}=row
     const prev=previous?.rows.get(key)
-    state.rows.set(key,{startedAt,finished:row.finished})
+    const seenCompact=prev?.startedAt===startedAt&&prev?.seenCompact
+    const compact=!row.finished&&!isRemote(row)&&row.compaction
+    state.rows.set(key,{startedAt,finished:row.finished,seenCompact:!!(seenCompact||compact)})
+    if(compact){
+      const detail=sessionLabel(row)+' · 10 分钟内'+(compact.auto?'自动':'')+'压缩 '+compact.count+' 次，用量仍在增加'
+      const id=key+'-'+startedAt
+      add(current,'compact',id,detail,row)
+    }
     if(continuous&&prev?.finished===false&&row.finished&&row.outcome==='complete'&&
         prev.startedAt===startedAt&&endedAt>=previous.time-2&&endedAt<=time+1)
       add(recent,'done',key+'-'+endedAt,sessionLabel(row),row)
@@ -134,8 +206,13 @@ export function alertStep(previous,data,prefs) {
   }
   if(continuous){
     const seen=new Set(previous.current.map(e=>e.id))
-    state.events=recent.concat(current.filter(e=>!seen.has(e.id)&&
-      (!e.session||previous.rows.has(e.session.key))))
+    state.events=recent.concat(current.filter(e=>{
+      if(seen.has(e.id)) return false
+      if(!e.session) return true
+      const prior=previous.rows.get(e.session.key)
+      if(!prior) return false
+      return e.kind!=='compact'||!prior.seenCompact||prior.startedAt!==state.rows.get(e.session.key).startedAt
+    }))
   }
   return state
 }

@@ -4,10 +4,46 @@ Standard USD per million, ordered as input, cached read, output, 30 min write.
 Sum integer billionths of a dollar before formatting the displayed amount.
 """
 import json
+import math
 from pathlib import Path
 
 
-CATALOG = json.loads((Path(__file__).parent/"preview/src/rates.json").read_text("utf-8"))
+class RateBook:
+    """Immutable schedule of rates adopted locally, with inclusive start times."""
+
+    def __init__(self, editions):
+        self.editions = tuple(editions)
+        if not editions:
+            raise ValueError("missing pricing editions")
+        self.credit_start = None
+        previous = None
+        seen = set()
+        for e in editions:
+            key = e.get("id")
+            if (not isinstance(key, str) or not key or key in seen or type(e.get("start")) is not int
+                    or (previous and e["start"] <= previous["start"])
+                    or type(e.get("standardLimit")) is not int or e["standardLimit"] <= 0
+                    or not isinstance(e.get("models"), dict) or not e["models"]):
+                raise ValueError("invalid pricing edition")
+            seen.add(key)
+            for rate in e["models"].values():
+                for field, length in (("short", 4), ("long", 4), ("credits", 3)):
+                    prices = rate.get(field) if isinstance(rate, dict) else None
+                    if not isinstance(prices, list) or len(prices) != length or any(
+                            type(p) not in (float, int) or not math.isfinite(p) or p < 0 for p in prices):
+                        raise ValueError("invalid model prices")
+            if previous and any(model not in e["models"] or e["models"][model]["credits"] != rate["credits"]
+                                for model, rate in previous["models"].items()):
+                self.credit_start = e["start"]
+            previous = e
+        self.floors = tuple(sorted({edition["standardLimit"] for edition in editions}))
+
+    def at(self, stamp):
+        return next((e for e in reversed(self.editions) if e["start"] <= stamp), None)
+
+
+BOOK = RateBook(json.loads((Path(__file__).parent/"preview/src/rates.json").read_text("utf-8"))["editions"])
+CATALOG = BOOK.editions[-1]
 LIMIT = CATALOG["standardLimit"]
 NANO = 1_000_000_000
 RATES = {(model,long):tuple(round(price*1000) for price in rates[tier])
@@ -21,12 +57,24 @@ def valid_counts(call):
             and call.cached + call.writes <= call.inputs)
 
 
+def cost_at(call, at, book=BOOK):
+    """Replay one batch without updating its stored amount or assuming an earlier price."""
+    edition = book.at(at)
+    rate = edition["models"].get(call.requested) if edition else None
+    if not rate or not valid_counts(call):
+        return None
+    tier = "long" if call.inputs > edition["standardLimit"] else "short"
+    return amount(call, (round(price * 1000) for price in rate[tier]))
+
+
 def cost_nano(call):
     if not valid_counts(call):
         return None
     rates = RATES.get((call.requested,call.inputs > LIMIT))
-    if rates is None:
-        return None
+    return amount(call, rates) if rates is not None else None
+
+
+def amount(call, rates):
     fresh,read,out,write = rates
     return ((call.inputs-call.cached-call.writes)*fresh + call.cached*read
             + call.output*out + call.writes*write)

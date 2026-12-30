@@ -6,8 +6,8 @@ from desktop_actions import allowed_external, parse_request
 def message(url, source, main_frame, payload, check):
     if not main_frame:
         return None
-    data = parse_request(url, source, payload)
-    if not data or data["action"].startswith("window.") or data["action"] in ("update.save", "update.zip", "update.deb"):
+    data = parse_request(url, source, payload, windows=False)
+    if not data or data["action"].startswith("window."):
         return None
     if check and data["action"] not in ("pin", "compact", "records", "preferences"):
         return None

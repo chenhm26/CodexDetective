@@ -15,7 +15,8 @@ from Foundation import NSObject, NSTimer, NSURL, NSURLRequest
 
 from desktop_actions import DesktopActions, open_external
 from macos.host import message, navigation
-from monitor_settings import NOTICES, SMALL_MINIMUM, SMALL_SIZE, allowed_notice, notice_title
+from monitor_settings import MINI_LAYOUTS, NOTICES, allowed_notice, notice_title
+from window_frame import fit_window_position
 
 
 def install_menu(app):
@@ -43,11 +44,7 @@ def select_file(action, name=None):
         panel.setAllowedFileTypes_(["json", "jsonl", "sse", "txt"])
     else:
         panel = A.NSSavePanel.savePanel()
-        if action == "update.dmg":
-            panel.setTitle_("保存新版磁盘映像")
-            name = "CodexDetective-macOS-arm64.dmg"
-        else:
-            panel.setTitle_("导出脱敏报表" if name else "导出请求明细")
+        panel.setTitle_("导出脱敏报表" if name else "导出请求明细")
         name = name or time.strftime("CodexDetective-%Y%m%d-%H%M%S.csv")
         panel.setAllowedFileTypes_([Path(name).suffix[1:]])
         panel.setNameFieldStringValue_(name)
@@ -90,6 +87,7 @@ class Delegate(NSObject):
     def webView_didFinishNavigation_(self, view, nav):
         if view.URL().absoluteString() == self.host.url:
             self.host.loaded = True
+            self.host.tools.replay_update()
             self.host.opening.setHidden_(True)
             self.host.compact(False)
 
@@ -149,6 +147,28 @@ class Delegate(NSObject):
             self.host.stop(f"窗口刷新失败（{type(exc).__name__}）。请重新打开应用。")
 
 
+def size_mini(win, style, position):
+    area = (win.screen() or A.NSScreen.mainScreen()).visibleFrame()
+    size, minimum = MINI_LAYOUTS[style]
+    win.setContentMinSize_(minimum)
+    win.setContentSize_(size)
+    win.setFrameOrigin_(mini_origin(position, win.frame(), area))
+
+
+def mini_origin(position, frame, area):
+    if position is None:
+        return A.NSMaxX(area) - frame.size.width - 18, area.origin.y + 18
+    x, y = position
+    width, height = frame.size.width, frame.size.height
+    center = x + width / 2, y + height / 2
+    for screen in A.NSScreen.screens():
+        if A.NSPointInRect(center, screen.frame()):
+            area = screen.visibleFrame()
+            break
+    work_area = area.origin.x, area.origin.y, area.size.width, area.size.height
+    return fit_window_position(position, (width, height), work_area)
+
+
 class Window:
     def __init__(self, title, profile, server, check):
         self.app = A.NSApplication.sharedApplication()
@@ -166,6 +186,7 @@ class Window:
         self.downloads = {}
         self.center = None
         self.normal = None
+        self.mini_position = None
         self.error = None
         self.loaded = False
         self.testing = False
@@ -199,7 +220,8 @@ class Window:
         self.opening.setFrame_(A.NSMakeRect(0, height / 2 - 35, width, 70))
         self.web.addSubview_(self.opening)
         self.tools = DesktopActions(server, self.send, select_file, self.pin, self.compact,
-                                    auto_check=not check and self.prefs.auto_check)
+                                    diagnostics=not check, auto_check=not check and self.prefs.auto_check,
+                                    exit_for_update=None if check else self.stop)
 
     def activate(self):
         if not self.check:
@@ -213,15 +235,12 @@ class Window:
     def compact(self, enabled):
         if enabled and self.normal is None:
             self.normal = self.win.frame(), self.win.contentMinSize(), self.win.level()
-            area = (self.win.screen() or A.NSScreen.mainScreen()).visibleFrame()
-            small = self.prefs.mini_settings["miniSize"] == "small"
-            self.win.setContentMinSize_(SMALL_MINIMUM if small else (308, 160))
-            self.win.setContentSize_(SMALL_SIZE if small else (368, 192))
+            size_mini(self.win, self.prefs.mini_settings["miniSize"], self.mini_position)
             self.win.setAlphaValue_(self.prefs.mini_opacity)
-            frame = self.win.frame()
-            self.win.setFrameOrigin_((A.NSMaxX(area) - frame.size.width - 18, area.origin.y + 18))
             self.pin(self.prefs.mini_settings["miniPinned"])
         elif not enabled and self.normal is not None:
+            origin = self.win.frame().origin
+            self.mini_position = origin.x, origin.y
             frame, minimum, level = self.normal
             self.normal = None
             self.win.setAlphaValue_(1.0)
@@ -275,8 +294,12 @@ class Window:
             return
         if action == "preferences":
             previous = self.prefs.value.get("system")
+            style = self.prefs.mini_settings["miniSize"]
             self.prefs.save(data["value"])
             if self.normal is not None:
+                if style != self.prefs.mini_settings["miniSize"]:
+                    origin = self.win.frame().origin
+                    size_mini(self.win, self.prefs.mini_settings["miniSize"], (origin.x, origin.y))
                 self.pin(self.prefs.mini_settings["miniPinned"])
             self.tools.set_auto_check(not self.check and self.prefs.auto_check)
             self.server.page = self.prefs.embed(self.template)

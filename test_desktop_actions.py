@@ -26,6 +26,214 @@ def immediate(fn, *args):
 
 
 class CommandTests(unittest.TestCase):
+    def test_platform_specific_protection_is_checked_by_each_desktop_host(self):
+        from linux.host import message as linux_message
+        from macos.host import message as mac_message
+        url = "http://127.0.0.1:4311/"
+        for topic in ("encoding", "browser", "compact", "mcp"):
+            cmd = dict(action="protection.inspect", id=1, topic=topic)
+            raw = json.dumps(cmd)
+            expected = cmd if topic in ("compact", "mcp") else None
+            self.assertEqual(linux_message(url, url, raw, False), expected)
+            self.assertEqual(mac_message(url, url, True, raw, False), expected)
+            self.assertIsNone(linux_message(url, url, raw, True))
+            self.assertIsNone(mac_message(url, url, True, raw, True))
+
+    def test_quota_refresh_has_no_inputs_and_is_disabled_in_package_checks(self):
+        from linux.host import message as linux_message
+        from macos.host import message as mac_message
+        url = "http://127.0.0.1:4311/"
+        cmd = dict(action="quota.refresh",id=2)
+        raw = json.dumps(cmd)
+        self.assertEqual(parse_request(url,url,raw),cmd)
+        self.assertIsNone(parse_request(url,url,json.dumps(dict(cmd,method="turn/start"))))
+        self.assertEqual(linux_message(url,url,raw,False),cmd)
+        self.assertIsNone(linux_message(url,url,raw,True))
+        self.assertEqual(mac_message(url,url,True,raw,False),cmd)
+        self.assertIsNone(mac_message(url,url,True,raw,True))
+        self.assertIsNone(mac_message(url,url,False,raw,False))
+
+    def test_diagnostics_require_exact_commands_and_fresh_confirmations_across_hosts(self):
+        from linux.host import message as linux_message
+        from macos.host import message as mac_message
+        url = "http://127.0.0.1:4311/"
+        for op in ("config.inspect", "config.open", "config.enable", "config.disable", "config.restore", "config.undo",
+                   "disk.inspect", "disk.open"):
+            args = dict(id=1, action=op)
+            if op == "disk.open":
+                args["location"] = "database"
+            if op.startswith("config.") and op not in ("config.inspect", "config.open"):
+                args.update(confirm=True, revision="f"*64)
+            if op == "config.restore":
+                args["selection"] = "a"*32
+            raw = json.dumps(args)
+            self.assertEqual(parse_request(url, url, raw), args)
+            self.assertEqual(linux_message(url, url, raw, False), args)
+            self.assertEqual(mac_message(url, url, True, raw, False), args)
+            self.assertIsNone(linux_message(url, url, raw, True))
+            self.assertIsNone(mac_message(url, url, True, raw, True))
+            self.assertIsNone(mac_message(url, url, False, raw, False))
+            for bad in (dict(path="config.toml"), dict(text="new"), dict(confirm=1),
+                        dict(revision=""), dict(location="../"), dict(selection=1)):
+                self.assertIsNone(parse_request(url, url, json.dumps(dict(args, **bad))))
+
+    def test_desktop_health_is_local_and_polled_off_the_ui_thread(self):
+        from desktop_health import DesktopHealth
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder).resolve()
+            prefs = SimpleNamespace(path=home / "profile/settings", value={})
+            server = SimpleNamespace(monitor=Monitor(home), preferences=prefs)
+            messages = []
+            watch = DesktopHealth(server, immediate, messages.append)
+            with patch.object(watch.disk, "sample", return_value={"rows": []}) as sample:
+                watch.tick(10)
+                watch.tick(11)
+                self.assertEqual(len(messages), 1)
+                self.assertEqual(messages[0]["healthStatus"]["disk"], {"rows": []})
+                self.assertIsNone(messages[0]["healthStatus"]["config"])
+                self.assertIn("network", messages[0]["healthStatus"]["checks"]["items"])
+                watch.tick(12)
+                sample.assert_called_once()
+                prefs.value["disabled"] = ["disk"]
+                watch.tick(13)
+                watch.tick(80)
+                watch.tick(81)
+                self.assertIsNone(messages[-1]["healthStatus"]["disk"])
+                sample.assert_called_once()
+                self.assertFalse(prefs.path.parent.exists())
+                prefs.value["disabled"] = []
+                watch.tick(82)
+                watch.tick(83)
+                self.assertEqual(sample.call_count, 2)
+
+    def test_new_diagnostic_actions_cannot_supply_text_paths_or_urls(self):
+        url = "http://127.0.0.1:4321/"
+        def parsed(**fields):
+            return parse_request(url, url, json.dumps(dict(id=1, **fields)))
+        self.assertTrue(parsed(action="checks.inspect"))
+        self.assertTrue(parsed(action="checks.refresh"))
+        self.assertFalse(parsed(action="checks.refresh", path="/tmp"))
+        self.assertTrue(parsed(action="checks.probe", confirm=True))
+        self.assertFalse(parsed(action="checks.probe"))
+        self.assertFalse(parsed(action="checks.probe", confirm=True, url="http://example.com"))
+        args = dict(action="protection.apply", topic="mcp", revision="e"*64, selection="a"*32, confirm=True)
+        self.assertTrue(parsed(**args))
+        for invalid in [dict(topic="custom"),dict(topic="compact"),dict(selection="../"),
+                        dict(confirm=False),dict(text="shell"),dict(path="AGENTS.md")]:
+            self.assertIsNone(parsed(**dict(args, **invalid)))
+        self.assertTrue(parsed(**dict(args,topic="compact",selection="default")))
+        self.assertIsNone(parsed(action="protection.inspect",topic=[]))
+
+    def test_syntax_warning_without_opt_in_backup_does_not_create_a_vault(self):
+        from desktop_health import DesktopHealth
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder).resolve()
+            prefs = SimpleNamespace(path=home / "profile/settings", value={})
+            service = DesktopHealth(SimpleNamespace(monitor=Monitor(home), preferences=prefs), immediate, lambda _: None)
+            path = home / "config.toml"
+            path.write_text("private_value = [")
+            with patch("local_checks.snapshot", return_value=[]):
+                result = service.poll((False, True))
+            self.assertEqual(result["config"]["state"], "invalid")
+            self.assertNotIn("private_value", str(result))
+            self.assertFalse(result["config"]["enabled"])
+            path.write_text('model = "private_value"')
+            with patch("local_checks.snapshot", return_value=[]):
+                recovered = service.poll((False, True))["config"]
+            self.assertEqual(recovered["state"], "valid")
+            self.assertNotIn("private_value", str(recovered))
+            self.assertIsNone(service.poll((False, False))["config"])
+            self.assertFalse(prefs.path.parent.exists())
+
+    def test_config_folder_uses_only_native_home_and_hides_open_errors(self):
+        from desktop_health import DesktopHealth
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder).resolve()
+            prefs = SimpleNamespace(path=home/"profile/settings", value={})
+            server = SimpleNamespace(monitor=Monitor(home), preferences=prefs)
+            service = DesktopHealth(server, immediate, lambda _: None)
+            with patch("desktop_health.open_local") as open_dir:
+                self.assertEqual(service.request({"action": "config.open"}), {"opened": True})
+                open_dir.assert_called_once_with(home)
+                open_dir.side_effect = OSError("private path")
+                reply = service.request({"action": "config.open"})
+                self.assertIn("error", reply)
+                self.assertNotIn("private path", str(reply))
+            self.assertFalse(prefs.path.parent.exists())
+
+    def test_manual_check_is_available_when_diagnostic_monitoring_is_disabled(self):
+        from desktop_health import DesktopHealth
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder).resolve()
+            prefs = SimpleNamespace(path=home/"profile/settings", value={"disabled":["disk","diagnostic"]})
+            service = DesktopHealth(SimpleNamespace(monitor=Monitor(home),preferences=prefs), immediate, lambda _:None)
+            with patch("desktop_health.network_check") as probe, patch("local_checks.snapshot", return_value=[]) as process:
+                service.tick(1)
+                service.tick(2)
+                process.assert_not_called()
+                result = service.request({"action":"checks.inspect"})
+                self.assertIn("git", result["items"])
+                process.assert_called_once()
+                refreshed = service.request({"action":"checks.refresh"})
+                self.assertTrue(refreshed["checks"]["manual"])
+                self.assertFalse(refreshed["config"]["enabled"])
+                self.assertIn("rows", refreshed["disk"])
+                probe.assert_not_called()
+                self.assertIn("error", service.request({"action":"checks.open","selection":"c"*32}))
+
+    def test_background_diagnostics_cannot_overwrite_a_newer_manual_result(self):
+        from desktop_health import DesktopHealth
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder).resolve()
+            prefs = SimpleNamespace(path=home / "profile/settings", value={})
+            server = SimpleNamespace(monitor=Monitor(home), preferences=prefs)
+            messages = []
+            watch = DesktopHealth(server, immediate, messages.append)
+            with patch.object(watch.disk, "sample", return_value={"rows": []}):
+                watch.tick(10)
+                status = watch.request(dict(action="config.inspect"))
+                self.assertEqual(status["state"], "missing")
+                watch.tick(11)
+                self.assertEqual(messages, [])
+                watch.tick(12)
+                self.assertEqual(len(messages), 1)
+
+    def test_manual_disk_open_survives_disabled_poll_and_revalidates_location(self):
+        from desktop_health import DesktopHealth
+        from disk_watch import Target
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder).resolve()
+            logs = home / "log"
+            logs.mkdir()
+            prefs = SimpleNamespace(path=home / "profile/settings", value={"disabled": ["disk"]})
+            server = SimpleNamespace(monitor=Monitor(home), preferences=prefs)
+            watch = DesktopHealth(server, immediate, lambda data: None)
+            target = Target("logs", "logs", logs, ("*.log",))
+            with patch("disk_watch.targets", return_value=[target]) as targets:
+                result = watch.request({"action": "disk.inspect"})
+                self.assertEqual(result["rows"][0]["key"], "logs")
+                watch.tick(10)
+                watch.tick(11)
+                watch.tick(80)
+                watch.tick(81)
+                targets.assert_called_once()
+            self.assertFalse(watch.disk.samples)
+            request = {"action": "disk.open", "location": "logs"}
+            with patch("disk_watch.os.startfile", create=True) as start, patch("disk_watch.subprocess.run") as run:
+                self.assertTrue(watch.request(request)["opened"])
+                logs.rmdir()
+                self.assertIn("重新检查", watch.request(request)["error"])
+                self.assertIn("重新检查", watch.request(dict(request, location="unknown"))["error"])
+                self.assertEqual(start.call_count + run.call_count, 1)
+
+    def test_health_actions_are_unavailable_in_package_checks(self):
+        server = SimpleNamespace(monitor=SimpleNamespace(home=Path.cwd()))
+        send = Mock()
+        host = DesktopActions(server, send, None, None)
+        self.addCleanup(host.close)
+        host.request(dict(id=1, action="config.inspect"))
+        self.assertIn("error", send.call_args.args[0])
+
     def test_record_requests_validate_snapshot_page_and_filter_in_all_desktop_hosts(self):
         from linux.host import message as linux_message
         from macos.host import message as mac_message
@@ -242,11 +450,14 @@ class SessionToolsTests(unittest.TestCase):
         return host
 
     def test_only_fixed_update_actions_can_cross_the_bridge(self):
-        for action in ("update.check", "update.save", "update.zip", "update.dmg", "update.deb"):
-            data = dict(id=2, action=action)
+        for data in (dict(id=2, action="update.check"), dict(id=2, action="update.restart", confirm=True)):
             self.assertEqual(parse_request("u", "u", json.dumps(data)), data)
-            for field in ("url", "path", "version"):
+            for field in ("url", "path", "version", "command"):
                 self.assertIsNone(parse_request("u", "u", json.dumps({**data, field:"untrusted"})))
+        for action in ("update.save", "update.zip", "update.dmg", "update.deb", "update.restart"):
+            self.assertIsNone(parse_request("u", "u", json.dumps(dict(id=2, action=action))))
+        for confirm in (False, 1, "true"):
+            self.assertIsNone(parse_request("u", "u", json.dumps(dict(id=2, action="update.restart", confirm=confirm))))
 
     @patch("updates.fetch")
     def test_update_check_is_async_retryable_and_does_not_send_private_errors(self, fetch):
@@ -267,11 +478,15 @@ class SessionToolsTests(unittest.TestCase):
 
     def scheduled_host(self, *results, enabled=True):
         channel = self.enterContext(patch("desktop_actions.packaged_channel")).return_value
-        channel.assets = {"update.zip": {}}
+        self.prepare = self.enterContext(patch("desktop_actions.prepare"))
+        self.prepare.return_value.version = "2.3.4"
+        self.apply = self.enterContext(patch("desktop_actions.apply"))
+        self.quit = Mock()
+        channel.progress = 0
         channel.check.side_effect = results
         self.events = []
         host = DesktopActions(self.server, self.events.append, Mock(return_value=self.home / "new.zip"),
-                              Mock(), auto_check=enabled)
+                              Mock(), auto_check=enabled, exit_for_update=self.quit)
         self.addCleanup(host.close)
         return host
 
@@ -319,28 +534,45 @@ class SessionToolsTests(unittest.TestCase):
         host.tick(3 * 86400)
         self.assertEqual(host.channel.check.call_count, 2)
 
-    def test_only_automatic_checks_queue_a_desktop_notification(self):
-        host = self.scheduled_host("2.3.4", "2.3.4", "2.3.5", None)
+    def finish_preparation(self, host):
         host.check.result(timeout=4)
         host.tick(0)
-        self.assertEqual(host.update_version, "2.3.4")
-        self.assertEqual(host.pending_update, "2.3.4")
-        host.request(dict(id=1, action="update.check"))
-        host.check.result(timeout=4)
-        host.tick(1)
-        self.assertEqual(host.update_version, "2.3.4")
         self.assertIsNone(host.pending_update)
-        host.tick(3601)
+        self.assertIn({"update":{"state":"preparing", "version":"2.3.4", "progress":0}}, self.events)
+        host.preparing.exception(timeout=4)
+        host.tick(1)
+
+    def test_automatic_preparation_notifies_only_when_verified_and_never_restarts_itself(self):
+        host = self.scheduled_host("2.3.4")
+        self.finish_preparation(host)
+        self.assertEqual(host.pending_update, "2.3.4")
+        self.assertEqual(host.update_version, "2.3.4")
+        self.assertEqual(self.events[-1]["update"], {"state":"ready", "version":"2.3.4"})
+        host.tick(86400)
+        host.request(dict(id=1, action="update.check"))
+        self.prepare.assert_called_once_with(host.channel)
+        host.channel.check.assert_called_once()
+        host.choose_file.assert_not_called()
+        self.apply.assert_not_called()
+        self.quit.assert_not_called()
+
+    def test_auto_disabled_during_check_or_preparation_never_prompts_or_applies(self):
+        host = self.scheduled_host("2.3.4")
         host.check.result(timeout=4)
         host.set_auto_check(False)
-        host.tick(3602)
+        host.tick(0)
+        self.prepare.assert_not_called()
+        self.assertNotIn("2.3.4", str(self.events))
+        host = self.scheduled_host("2.3.4")
+        host.check.result(timeout=4)
+        host.tick(0)
+        host.set_auto_check(False)
+        host.preparing.result(timeout=4)
+        host.tick(1)
         self.assertIsNone(host.pending_update)
         self.assertIsNone(host.update_version)
-        self.assertNotIn("2.3.5", str(self.events))
-        host.request(dict(id=2, action="update.check"))
-        host.check.result(timeout=4)
-        host.tick(3603)
-        self.assertIsNone(host.update_version)
+        self.prepare.return_value.discard.assert_called_once()
+        self.apply.assert_not_called()
 
     def test_incomplete_release_and_failed_checks_have_no_tray_badge_or_tip(self):
         from updates import NoPackage
@@ -360,72 +592,73 @@ class SessionToolsTests(unittest.TestCase):
         host.tick(86400)
         self.assertIsNone(host.check)
 
-    def test_background_recheck_waits_for_download_and_keeps_the_saved_message(self):
-        host = self.scheduled_host("2.3.4", "2.3.4", "2.3.5")
-        host.check.result(timeout=4)
-        host.tick(0)
-        host.channel.save.return_value = "2.3.4"
-        host.channel.progress = 100
-        host.request(dict(id=1, action="update.zip"))
-        host.job[1].result(timeout=4)
-        host.tick(3600)
-        self.assertIsNone(host.check)
-        self.assertEqual(self.events[-1], dict(id=1, result="2.3.4"))
-        self.assertIsNone(host.update_version)
+    def test_manual_update_works_with_auto_off_and_only_one_confirmed_restart(self):
+        host = self.scheduled_host("2.3.4", enabled=False)
+        host.request(dict(id=1, action="update.restart", confirm=True))
+        self.assertIn("error", self.events[-1])
+        host.request(dict(id=2, action="update.check"))
+        self.finish_preparation(host)
         self.assertIsNone(host.pending_update)
-        host.tick(3601)
-        host.check.result(timeout=4)
-        host.tick(3602)
-        self.assertEqual(self.events[-1]["update"]["saved"], "update.zip")
-        self.assertIsNone(host.update_version)
-        host.tick(7202)
-        host.check.result(timeout=4)
-        host.tick(7203)
-        self.assertEqual(self.events[-1]["update"],
-                         {"state":"available", "version":"2.3.5", "actions":["update.zip"]})
-        self.assertEqual(host.pending_update, "2.3.5")
+        host.request(dict(id=3, action="update.restart", confirm=False))
+        self.apply.assert_not_called()
+        host.request(dict(id=4, action="update.restart", confirm=True))
+        host.request(dict(id=5, action="update.restart", confirm=True))
+        self.assertIn("error", self.events[-1])
+        self.quit.assert_not_called()
+        host.applying.result(timeout=4)
+        host.tick(2)
+        self.apply.assert_called_once_with(self.prepare.return_value)
+        self.quit.assert_called_once()
+        host.choose_file.assert_not_called()
 
-    def test_native_save_dialog_cannot_trigger_a_check_or_progress_before_confirmation(self):
-        host = self.scheduled_host("2.3.4", None)
+    def test_preparation_failure_can_be_retried_and_never_shows_private_paths(self):
+        host = self.scheduled_host("2.3.4", "2.3.4")
+        self.prepare.side_effect = [ValueError("private"), self.prepare.return_value]
+        self.finish_preparation(host)
+        self.assertEqual(self.events[-1]["update"]["state"], "failed")
+        self.assertNotIn("private", str(self.events))
+        host.request(dict(id=2, action="update.check"))
+        self.finish_preparation(host)
+        self.assertEqual(self.events[-1]["update"]["state"], "ready")
+        self.apply.assert_not_called()
+
+    def test_download_does_not_block_tools_and_keeps_progress_when_dialog_is_closed(self):
+        from threading import Event
+        gate = Event()
+        host = self.scheduled_host("2.3.4")
+        self.addCleanup(gate.set)
+        self.prepare.side_effect = lambda channel: (gate.wait(4), self.prepare.return_value)[1]
         host.check.result(timeout=4)
         host.tick(0)
-        self.events.clear()
-        host.choose_file.side_effect = lambda action: host.tick(3600)
-        host.request(dict(id=7, action="update.zip"))
-        self.assertEqual(self.events, [dict(id=7, result=None)])
-        self.assertIsNone(host.check)
-        host.tick(3601)
-        self.assertIsNotNone(host.check)
-
-    @patch("desktop_actions.packaged_channel")
-    def test_startup_check_does_not_download_without_an_explicit_choice(self, packaged):
-        channel = packaged.return_value
-        channel.assets = {"update.zip":{"url":"private"}}
-        channel.check.return_value = "2.3.4"
-        choose = Mock(return_value=None)
-        events = []
-        host = DesktopActions(self.server, events.append, choose, Mock(), auto_check=True)
-        self.addCleanup(host.close)
-        host.check.result(timeout=4)
-        host.request(dict(id=1, action="update.zip"))
-        choose.assert_not_called()
-        host.tick(0)
-        self.assertIn({"update":{"state":"available","version":"2.3.4","actions":["update.zip"]}}, events)
-        host.request(dict(id=2, action="update.save"))
-        choose.assert_not_called()
-        host.request(dict(id=3, action="update.zip"))
-        self.assertEqual(events.pop(), dict(id=3,result=None))
-        choose.assert_called_once_with("update.zip")
-        channel.save.assert_not_called()
-        path = self.home / "new.zip"
-        choose.return_value = path
-        channel.progress = 50
-        channel.save.return_value = "2.3.4"
-        host.request(dict(id=4, action="update.zip"))
+        host.channel.progress = 57
+        host.tick(86400)
+        self.assertEqual(self.events[-1]["update"]["progress"], 57)
+        host.request(dict(id=4, action="records", key=self.key))
         host.job[1].result(timeout=4)
-        host.tick(1)
-        channel.save.assert_called_once_with(path, "update.zip")
-        self.assertEqual(events.pop(), dict(id=4,result="2.3.4"))
+        host.tick(86401)
+        self.assertEqual(self.events[-1]["id"], 4)
+        self.assertIn("result", self.events[-1])
+        host.channel.check.assert_called_once()
+        gate.set()
+        host.preparing.result(timeout=4)
+        host.tick(86402)
+        host.close()
+        self.prepare.return_value.discard.assert_called_once()
+        self.quit.assert_not_called()
+
+    def test_restart_errors_and_cancelled_authentication_keep_current_window_open(self):
+        from desktop_update import AuthorizationError
+        host = self.scheduled_host("2.3.4")
+        self.finish_preparation(host)
+        self.apply.side_effect = [AuthorizationError("private"), OSError("private")]
+        for n, state in enumerate(("ready", "failed")):
+            host.request(dict(id=n+1, action="update.restart", confirm=True))
+            host.applying.exception(timeout=4)
+            host.tick(n+2)
+            self.assertEqual(self.events[-1]["update"]["state"], state)
+            self.assertIn("error", self.events[-1]["update"])
+            self.assertNotIn("private", str(self.events))
+            self.quit.assert_not_called()
 
     def test_compact_mode_round_trips_without_a_background_job(self):
         self.assertIsNone(parse_request("u","u",json.dumps(dict(id=1,action="compact",enabled=1))))

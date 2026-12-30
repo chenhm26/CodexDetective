@@ -44,7 +44,21 @@ function includeMascot(ctx,art,box){
   }
 }
 
-export function lensOutline(art){
+// Both outlines reuse the same artwork. Hovering never repaints the actor.
+export function toolOutlines(ctx,box,buttons,connect){
+  const mask=()=>alphaMask(ctx.getImageData(0,0,side,side).data)
+  const idle=mask()
+  connect?.()
+  for(const button of buttons){
+    const r=button.getBoundingClientRect()
+    ctx.beginPath()
+    ctx.arc(r.left-box.left+r.width/2,r.top-box.top+r.height/2,r.width/2,0,2*Math.PI)
+    ctx.fill()
+  }
+  return {idle,shown:mask()}
+}
+
+export function lensOutlines(art){
   const canvas=document.createElement('canvas')
   canvas.width=canvas.height=side
   const ctx=canvas.getContext('2d')
@@ -54,11 +68,5 @@ export function lensOutline(art){
   ctx.setTransform(side/box.width,0,0,side/box.height,0,0)
   includeMascot(ctx,art,box)
   ctx.drawImage(frame,rect.left-box.left,rect.top-box.top,rect.width,rect.height)
-  for(const button of art.querySelectorAll('.lens-tools button')){
-    const r=button.getBoundingClientRect()
-    ctx.beginPath()
-    ctx.arc(r.left-box.left+r.width/2,r.top-box.top+r.height/2,r.width/2,0,2*Math.PI)
-    ctx.fill()
-  }
-  return alphaMask(ctx.getImageData(0,0,side,side).data)
+  return toolOutlines(ctx,box,art.querySelectorAll('.lens-tools button'))
 }

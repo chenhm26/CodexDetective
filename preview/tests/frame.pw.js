@@ -35,6 +35,7 @@ async page=>{
     await button(bar==='header'?'关闭窗口':'关闭悬浮窗').waitFor()
     // ResizeObserver switches the mini layout on the next frame.
     if(bar==='.mini-bar')await page.locator(width<288||height<148?'.mini[data-small]':'.mini:not([data-small])').waitFor()
+    if(bar==='.mini-bar')await page.locator('.mini').hover()
     const issue=await page.locator(bar).evaluate(el=>{
       const actions=el.querySelectorAll('button')
       if(getComputedStyle(el).webkitAppRegion!=='drag')return '没有拖动区'
@@ -94,8 +95,8 @@ async page=>{
       await page.emulateMedia({colorScheme})
       for(const [width,height] of [[240,108],[224,104],[284,140],[352,108],[240,181]]){
         await fits(width,height,'.mini-bar')
-        if(await page.locator('.mini-bar button:visible').count()!==3)
-          throw Error('窄仪表盘顶栏应只保留会话选择、返回主窗口和关闭')
+        if(await page.locator('.mini-bar button:visible').count()!==4)
+          throw Error('窄仪表盘顶栏应保留会话选择、风格、返回主窗口和关闭')
         const issue=await page.locator('.mini').evaluate(el=>{
           if(el.scrollWidth>innerWidth||el.scrollHeight>innerHeight)return '悬浮窗溢出'
           const rect=s=>el.querySelector(s).getBoundingClientRect()

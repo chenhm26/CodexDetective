@@ -10,6 +10,14 @@ from window_frame import frame_edge, fit_maximized, enable_drag_regions, install
 
 
 class WindowFrameTests(unittest.TestCase):
+    def test_mini_position_keeps_negative_coordinates_and_fits_a_changed_work_area(self):
+        from window_frame import fit_window_position
+        size = (352, 181)
+        self.assertEqual(fit_window_position((-850, 200), size, (-1280, 25, 1280, 800)), (-850, 200))
+        self.assertEqual(fit_window_position((-850, 200), size, (0, 25, 1280, 800)), (0, 200))
+        self.assertEqual(fit_window_position((1100, 700), size, (0, 25, 1280, 800)), (928, 644))
+        self.assertEqual(fit_window_position((0, 0), size, (0, 25, 300, 150)), (0, 25))
+
     @patch('window_frame.ctypes.WINFUNCTYPE', ctypes.CFUNCTYPE, create=True)
     @patch('window_frame.ctypes.windll', create=True)
     def test_compact_frame_keeps_native_caption_out_of_transparent_pixels(self, dll):
@@ -221,7 +229,7 @@ class WindowFrameTests(unittest.TestCase):
                 hwnd = form.Handle.ToInt64()
                 frame = install_frame(hwnd, 5) if framed else None
                 bounds = form.Bounds
-                saved = set_compact(form, True, None, 1.25, framed, small=True)
+                saved = set_compact(form, True, None, 1.25, framed, style="small")
                 self.assertEqual(form.ClientSize, Size(230, 270))
                 self.assertTrue(form.TopMost)
                 set_compact(form, False, saved, 1.25, framed)

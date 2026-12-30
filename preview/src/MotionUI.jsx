@@ -38,7 +38,7 @@ export function Navigation({tabs,tab,setTab,children,attention}) {
     {tabs[5]&&<>
       <span className="nav-caption">诊断与修复</span>
       <button className="issues-link" aria-label={tabs[5]} aria-current={tab===5?'page':undefined}
-        aria-description={attention?'Windows 账户有登录风险':undefined} onClick={()=>setTab(5)}>
+        aria-description={attention?'有待查看的本机提醒':undefined} onClick={()=>setTab(5)}>
         <Wrench aria-hidden="true"/><span>{tabs[5]}</span>{attention&&<b aria-hidden="true">!</b>}
       </button>
     </>}
