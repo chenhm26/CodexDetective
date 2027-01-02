@@ -12,6 +12,7 @@ async page=>{
     bridge.postMessage=m=>{
       window.commands.push(m)
       if(m.action==='compact')window.answer({id:m.id,result:m.enabled})
+      if(m.action==='window.outline'&&m.mask)window.answer({miniOutline:m.id})
     }
   })
   let time=600

@@ -6,6 +6,14 @@ import { demoHistory } from '../src/history.mjs'
 const sample = {model:'gpt-6.3-astra',count:100,long:0,inputs:2000000,cached:1000000,writes:0,output:1000000}
 const meter = {minutes:10080,reset:100000,used:20,delta:10,sample:[sample],total:100}
 
+test('没有有效的额度窗口时保留本地用量，等收到回报后再换算',()=>{
+  for(const windows of [null,undefined,{},'bad',[null]]){
+    assert.deepEqual(budgets({plan:'pro',windows}),budgets(null))
+  }
+  assert.equal(budgets({plan:'pro',windows:[],balance:0}).extra.value,0)
+  assert.ok(budgets({plan:'pro',windows:[meter]}).included.value>0)
+})
+
 test('标准速率按输入减去缓存计价，推理输出只统计一次',()=>{
   const c=costs([{...sample,reasoning:700000}])
   assert.equal(c.usd,48.4)

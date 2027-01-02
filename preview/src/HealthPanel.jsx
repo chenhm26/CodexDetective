@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from 'react'
-import { Button } from 'framework7-react'
 import { FolderOpen, RefreshCw, ShieldAlert, ShieldCheck } from 'lucide-react'
 import { CopyAction } from './DiagnosticControls.jsx'
 import { SwitchRow } from './Controls.jsx'
@@ -13,7 +12,8 @@ function useDiagnostic(center,topic){
   const {bridge,health,setHealth}=center
   const [status,setStatus]=useState(health[topic])
   const [error,setError]=useState('')
-  const [busy,setBusy]=useState(false)
+  // Cached results can be shown immediately, but actions need the initial inspection.
+  const [busy,setBusy]=useState(true)
   const [message,setMessage]=useState('')
   const pending=useRef(null)
   function request(op,fields={}){
@@ -146,9 +146,9 @@ function ConfigHelp({status,busy,request}){
   return <div className="config-help">
     <p><strong>目前没有可恢复版本。</strong>请先保留原文件，再检查 config.toml 或使用自己的备份。</p>
     <div className="config-actions">
-      <Button type="button" fill disabled={busy} onClick={()=>request('open')}>
+      <button type="button" className="button button-fill" disabled={busy} onClick={()=>request('open')}>
         <FolderOpen aria-hidden="true"/>打开配置所在文件夹
-      </Button>
+      </button>
       {invalid&&<CopyAction key={text} label="复制错误说明" text={text} success="已复制错误说明，未包含配置值。"/>}
     </div>
     <p className="rule-limit">只备份格式正确的非空配置，无法补回之前的内容。</p>
@@ -163,9 +163,9 @@ function BackupSettings({status,busy,error,setPreview}){
       status.enabled?'每分钟检查一次，最多保留 3 个不同版本。':'仅在你开启后保存加密备份。'}</small>
     {status.enabled&&!status.settled&&status.state==='valid'&&<p>文件刚修改，等待写入完成后再备份。</p>}
   </div>
-    <Button type="button" fill={!status.enabled} disabled={busy||(!unavailable&&!!error)}
+    <button type="button" className={status.enabled?'button':'button button-fill'} disabled={busy||(!unavailable&&!!error)}
       onClick={()=>setPreview({op:status.enabled?'disable':'enable',status})}>
-      {status.enabled?'停止备份':'开启备份'}</Button>
+      {status.enabled?'停止备份':'开启备份'}</button>
   </div>
 }
 
@@ -198,7 +198,7 @@ export function ConfigPanel({center}){
       {!unavailable&&<>
         {status.undo&&<div className="rule-result">
           <div>上次恢复 {dateTime(status.undoAt)}</div>
-          <Button type="button" disabled={busy||!!error} onClick={()=>setPreview({op:'undo',status})}>撤销恢复</Button>
+          <button type="button" className="button" disabled={busy||!!error} onClick={()=>setPreview({op:'undo',status})}>撤销恢复</button>
         </div>}
         {!noBackup&&<h3 className="backup-heading">可恢复的版本</h3>}
         {status.versions.length?<ul className="storage-list">{status.versions.map(v=>

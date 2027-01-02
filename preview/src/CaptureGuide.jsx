@@ -103,9 +103,9 @@ export function CaptureGuide({tools}) {
         '尚未检测到采集程序。请检查 Codex 是否已完全退出，或桌面版更新后是否仍支持采集。':
         '无法启动。请检查 Codex 桌面版和侦探姬安装文件是否完整。'}</div>}
       <ol className="guide-steps">
-        <Step number="1" title="保存工作，确认开启">等手上的任务结束，保留侦探姬窗口。{mac?'确认后先检查 Codex 应用签名和内置命令行程序。':desktop?'确认后先检查 Windows 启动入口，以保留原有的远程设备配对。':'请先打开桌面版侦探姬，点顶部「核对模型名（可选）」。'}</Step>
+        <Step number="1" title="保存工作，确认开启">等手上的任务结束，保留侦探姬窗口。{mac?'确认后先检查 Codex 应用签名和内置命令行程序。':desktop?'确认后先检查 Windows 启动入口，以保留原有的远程设备配对。':'请打开桌面版侦探姬，点顶栏铃铛右侧的采集按钮。'}</Step>
         <Step number="2" title="看到「等待退出」再退出 Codex">{quit}侦探姬会自动打开 Codex。如果已经退出，跳过这一步。</Step>
-        <Step number="3" title="查看下一次回包">看到「采集已开启」后正常使用 Codex。在「请求明细」核对回包模型和依据。</Step>
+        <Step number="3" title="查看下一次回包">采集图标变蓝、斜线消失后，正常使用 Codex。在「请求明细」核对回包模型和依据。</Step>
       </ol>
       <div className="hint-box privacy"><ShieldCheck/><div>
         <strong>只在本机处理</strong>

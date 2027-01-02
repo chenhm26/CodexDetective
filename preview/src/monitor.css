@@ -59,7 +59,10 @@
 }
 .now-detail { margin-top:5px; gap:12px; line-height:20px; font-size:13px; white-space:nowrap; color:var(--muted); }
 .now-detail strong { color:var(--accent); font-weight:600; font-size:15px; }
-.now-detail .selected-peak { flex:none; max-width:55%; color:var(--ink); }
+.now-detail .selected-peak { min-width:0; max-width:55%; color:var(--ink); }
+@media(min-width:1100px) {
+  .now-detail .selected-peak+span { flex:none; max-width:35%; }
+}
 @media(max-width:1099px) {
   .now-detail .selected-peak { display:none; }
 }

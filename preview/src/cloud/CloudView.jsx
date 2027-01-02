@@ -7,7 +7,6 @@ import { presets, tierFor } from '../motion.mjs'
 import { durationMs, poseAt, stillPose } from './motion.mjs'
 import { paintCloudActor } from './paint.mjs'
 import { cloudOutlines } from './mask.mjs'
-import { useMiniOutline } from '../MiniStyles.jsx'
 import './cloud.css'
 
 async function decode(src){
@@ -70,10 +69,31 @@ function Actor({images,cue,replay,paused,still,record,weekReset}){
   return <canvas width="848" height="848" ref={canvas} aria-hidden="true"/>
 }
 
+function SpeedDigits({speed}){
+  const digits=useRef(null)
+  useLayoutEffect(()=>{
+    const text=digits.current
+    const box=text.parentElement
+    // Some system fonts have wider tabular digits. Keep the unit and controls fixed.
+    function fit(){
+      const width=text.offsetWidth
+      if(width) text.style.transform='scaleX('+Math.min(1,box.clientWidth/width)+')'
+    }
+    fit()
+    const observer=new ResizeObserver(fit)
+    observer.observe(box)
+    observer.observe(text)
+    return ()=>observer.disconnect()
+  },[])
+  return <span className="cloud-value" data-wide={speed.length>4||undefined}
+    style={{'--length':Math.max(4,speed.length)}}>
+    <span ref={digits} className="cloud-digits">{speed}</span>
+  </span>
+}
+
 export function CloudView({rate,record,weekReset,quota,replay,paused,pinned,togglePin,openBell,showSpeed,onReady,
-  tools,bridge,includeTools,switcher,hint,children}){
+  tools,onOutlines,switcher,hint,children}){
   const [images,setImages]=useState(null)
-  const [outlines,setOutlines]=useState(null)
   const [error,setError]=useState(false)
   const reduced=useReducedMotion()
   const cloud=useRef(null)
@@ -99,14 +119,14 @@ export function CloudView({rate,record,weekReset,quota,replay,paused,pinned,togg
     return ()=>{active=false}
   },[onReady])
   useLayoutEffect(()=>{
-    if(!bridge||!images) return
+    if(!onOutlines||!images) return
     try {
-      setOutlines(cloudOutlines(root.current,images))
+      onOutlines(cloudOutlines(root.current,images))
     } catch(err){
       console.error('云朵点击轮廓生成失败',err)
     }
-  },[bridge,images,weekReset])
-  useMiniOutline(bridge,includeTools,outlines)
+    return ()=>onOutlines(null)
+  },[onOutlines,images,weekReset])
   const speed=formatSpeed(rate)
   const label=rate==null?'暂无读数':record?'新纪录':presets[tier].name
   return <section ref={root} className="cloud-window" aria-label="云朵悬浮窗" aria-busy={!images&&!error}
@@ -126,12 +146,9 @@ export function CloudView({rate,record,weekReset,quota,replay,paused,pinned,togg
     {!error&&(images||children)&&<div className="cloud-content">
       {!weekReset&&record&&<div className="cloud-record" role="status"><Trophy/>{record.label}</div>}
       <button ref={switcher} className="cloud-reading" type="button" onClick={showSpeed}
-        title={hint?hint+' · 换任务':label+' · 重播动作'} aria-description={hint}
+        title={hint?undefined:label+' · 重播动作'} aria-description={hint}
         aria-label={hint?'换任务':label+'，'+speed+' tok/s，重播动作'}>
-        <span className="cloud-value" data-wide={speed.length>4||undefined}
-          style={{'--length':Math.max(4,speed.length)}}>
-          <span className="cloud-digits">{speed}</span>
-        </span>
+        <SpeedDigits speed={speed}/>
         <span className="cloud-unit">tok/s</span>
       </button>
       {children??<><span className="cloud-quota" title={quota}>{quota}</span>

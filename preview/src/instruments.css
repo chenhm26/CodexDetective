@@ -41,7 +41,7 @@
 #root[data-frame] .instrument-face { -webkit-app-region:drag; app-region:drag; }
 .instrument-bars {
   display:flex; justify-content:space-between; align-items:flex-end;
-  position:absolute; left:7.2%; bottom:36%; width:10.5%; height:45%;
+  position:absolute; left:5.7%; bottom:36%; width:8.4%; height:45%;
 }
 .instrument-bars i { width:9.3%; border-radius:9px; background:var(--signal); }
 .mini[data-instrument] .instrument-window button {
@@ -51,30 +51,35 @@
 }
 .mini .instrument-window button:focus-visible { outline:2px solid var(--signal); outline-offset:-2px; }
 .mini .instrument-window .instrument-speed {
-  position:absolute; left:20.2%; top:8%; width:38.5%; height:84%;
-  font-size:calc(23.6 * var(--u)); font-weight:700; letter-spacing:-.02em;
+  position:absolute; left:15.5%; top:8%; width:37%; height:84%;
+  font-size:calc(22 * var(--u)); font-weight:700; letter-spacing:-.02em;
 }
 .instrument-value {
   display:flex; justify-content:center; align-items:center; width:62%;
   --number-flow-mask-width:.09em;
   --number-flow-mask-height:.08em;
-  font-size:min(1em,calc(102 * var(--u) / var(--digits)));
+  font-size:min(1em,calc(92 * var(--u) / var(--digits)));
 }
 .instrument-speed small {
   width:38%; font-size:calc(13.5 * var(--u)); color:var(--secondary);
   font-weight:500; letter-spacing:0; padding-top:calc(4 * var(--u));
 }
-.instrument-quota {
-  position:absolute; left:63.1%; width:32.8%; top:23%; height:54%;
-  display:flex; align-items:center; justify-content:center; gap:calc(6 * var(--u));
-  font-size:calc(12.5 * var(--u)); color:var(--secondary);
-  padding-left:calc(6 * var(--u));
+.instrument-facts,.instrument-quota {
+  display:flex; align-items:center; justify-content:center; gap:calc(3 * var(--u)); color:var(--secondary);
 }
-[data-instrument=tech] .instrument-quota::before {
+.instrument-facts {
+  position:absolute; left:54.5%; width:42%; top:20%; height:60%;
+  font-size:calc(11.7 * var(--u)); font-weight:500; gap:calc(9 * var(--u));
+}
+.instrument-facts:has([data-long],[data-wide]) { font-size:calc(10.5 * var(--u)); gap:calc(5 * var(--u)); }
+.instrument-facts b { font-size:1.1em; color:white; font-weight:700; }
+.instrument-quota { line-height:1.25; }
+.mini .instrument-window .instrument-facts .mini-active { gap:.24em; padding-block:calc(5 * var(--u)); }
+.mini .instrument-window .instrument-facts .mini-active:hover { color:white; }
+[data-instrument=tech] .instrument-facts::before {
   content:""; position:absolute; left:0; top:13%; height:74%; border-left:1px solid #7e8089;
 }
-.instrument-quota b { font-size:1.24em; color:white; font-weight:700; }
-.instrument-quota[data-long] { font-size:calc(11.4 * var(--u)); gap:calc(3 * var(--u)); }
+[data-instrument=tech] .mini-active b { color:#93c3ff; }
 .instrument-unread {
   position:absolute; width:calc(5 * var(--u)); aspect-ratio:1; right:2.5%; top:43%;
   border-radius:50%; background:#ff766f;
@@ -94,14 +99,15 @@
 .instrument-ticks i:nth-child(5n+1)::before { height:6.3%; }
 .instrument-ticks i[data-lit] { color:var(--signal); }
 .mini[data-instrument=dial] .instrument-speed {
-  left:13%; top:30%; width:74%; height:40%; flex-direction:column;
+  left:13%; top:21.5%; width:74%; height:39%; flex-direction:column;
   font-size:calc(46.5 * var(--u)); border-radius:calc(13 * var(--u));
 }
 [data-instrument=dial] .instrument-value { width:100%; height:72%; font-size:min(1em,calc(203 * var(--u) / var(--digits))); }
 [data-instrument=dial] .instrument-speed small { width:100%; height:28%; font-size:calc(12.8 * var(--u)); }
-[data-instrument=dial] .instrument-quota { left:22%; width:56%; top:76%; height:13%; padding:0; border:none; gap:calc(4 * var(--u)); }
+[data-instrument=dial] .instrument-facts { left:15%; width:70%; top:62%; height:15%; gap:calc(6 * var(--u)); }
+[data-instrument=dial] .instrument-quota { padding-left:calc(6 * var(--u)); border-left:1px solid #72727a; }
 [data-instrument=dial] .instrument-quota b { font-size:1.15em; color:var(--signal); }
-[data-instrument=dial] .instrument-unread { top:20%; right:48.5%; }
+[data-instrument=dial] .instrument-unread { top:15%; right:48.5%; }
 .instrument-window:has(.instrument-message) .instrument-unread { display:none; }
 .instrument-face .instrument-quota[data-low] b { color:#ff887a; text-decoration:underline; text-underline-offset:.16em; }
 .instrument-face .instrument-quota[data-stale] b { color:var(--secondary); }
@@ -121,30 +127,39 @@
 .instrument-message button svg { width:calc(14 * var(--u)); height:auto; }
 .mini .instrument-message button:hover { color:var(--signal); }
 [data-instrument=dial] .instrument-message {
-  left:calc(94 * var(--u)); top:calc(43 * var(--u)); width:calc(104 * var(--u));
+  left:calc(94 * var(--u)); top:calc(39 * var(--u)); width:calc(104 * var(--u));
   display:flex; justify-content:center; padding:0; box-shadow:none; background:none;
 }
 [data-instrument=dial] .instrument-message>div { max-width:100%; }
-.mini[data-instrument=dial] .instrument-message button { font-size:calc(11 * var(--u)); padding-inline:calc(3 * var(--u)); }
+.mini[data-instrument=dial] .instrument-message button {
+  height:calc(18 * var(--u)); font-size:calc(11 * var(--u)); padding-inline:calc(3 * var(--u));
+}
 
 /* The click targets are stationary while their surfaces and glyphs emerge. */
 .instrument-tools { position:absolute; inset:0; pointer-events:none; }
 [data-instrument=tech] .instrument-tools::before {
-  content:""; width:calc(184 * var(--u)); height:calc(30 * var(--u));
-  left:calc(48 * var(--u)); top:calc(79 * var(--u));
+  content:""; width:calc(262 * var(--u)); height:calc(78 * var(--u));
+  left:calc(9 * var(--u)); top:calc(33 * var(--u)); border-radius:calc(20 * var(--u));
+  z-index:-1;
+}
+[data-instrument=tech] .instrument-window { isolation:isolate; }
+[data-instrument=tech][data-mini-tools=shown] .instrument-face { box-shadow:none; background:transparent; }
+[data-instrument=tech][data-mini-tools=shown] .instrument-tools::after {
+  content:""; position:absolute; top:calc(74 * var(--u)); inset-inline:calc(22 * var(--u));
+  border-top:1px solid var(--edge);
 }
 .mini .instrument-window .instrument-tools button {
   position:absolute; top:calc(79 * var(--u));
   width:calc(30 * var(--u)); height:calc(30 * var(--u));
   border-radius:50%; isolation:isolate; pointer-events:auto;
 }
-.instrument-tools button:nth-child(1) { left:calc(60 * var(--u)); }
-.instrument-tools button:nth-child(2) { left:calc(91 * var(--u)); --delay:18ms; }
-.instrument-tools button:nth-child(3) { left:calc(122 * var(--u)); --delay:36ms; }
-.instrument-tools button:nth-child(4) { left:calc(153 * var(--u)); --delay:54ms; }
-.instrument-tools button:nth-child(5) { left:calc(191 * var(--u)); --delay:72ms; }
+.instrument-tools button:nth-child(1) { left:calc(29 * var(--u)); }
+.instrument-tools button:nth-child(2) { left:calc(76 * var(--u)); --delay:18ms; }
+.instrument-tools button:nth-child(3) { left:calc(123 * var(--u)); --delay:36ms; }
+.instrument-tools button:nth-child(4) { left:calc(170 * var(--u)); --delay:54ms; }
+.instrument-tools button:nth-child(5) { left:calc(221 * var(--u)); --delay:72ms; }
 [data-instrument=tech] .instrument-tools .mini-close::after {
-  content:""; position:absolute; left:calc(-4 * var(--u)); height:48%; border-left:1px solid #707179;
+  content:""; position:absolute; left:calc(-10 * var(--u)); height:48%; border-left:1px solid #707179;
 }
 .instrument-tools button::before { content:""; position:absolute; inset:8%; border-radius:50%; z-index:-1; }
 .mini .instrument-window .instrument-tools svg { width:calc(16.5 * var(--u)); height:calc(16.5 * var(--u)); }
@@ -172,19 +187,18 @@
 @media(prefers-reduced-motion:no-preference) {
   .mini:not([data-still]) .instrument-bars i { transition:height 285ms cubic-bezier(.2,.72,.23,1); }
   .mini:not([data-still]) .instrument-ticks i { transition:color .24s ease; }
-  .mini[data-instrument] .instrument-tools button,.mini[data-instrument] .instrument-tools::before,
+  .mini[data-instrument] .instrument-tools button,
   .mini[data-instrument] .instrument-tools button::before,.mini[data-instrument] .instrument-tools svg {
     transition:opacity .14s ease .22s,transform .14s ease .22s,rotate .16s ease,scale .12s ease;
   }
   .mini[data-instrument][data-mini-tools=shown] .instrument-tools button,
   .mini[data-instrument][data-mini-tools=shown] .instrument-tools button::before,
-  .mini[data-instrument][data-mini-tools=shown] .instrument-tools svg,
-  .mini[data-instrument][data-mini-tools=shown] .instrument-tools::before {
+  .mini[data-instrument][data-mini-tools=shown] .instrument-tools svg {
     transition-delay:var(--delay,0ms),var(--delay,0ms),0ms,0ms;
     transition-duration:.145s,.15s,.16s,.12s;
     transition-timing-function:cubic-bezier(.2,.75,.3,1);
   }
-  .mini[data-mini-tools=idle][data-instrument=tech] .instrument-tools::before,
+  .mini[data-mini-tools=idle][data-instrument=tech] .instrument-tools::before { transition:opacity .14s ease .22s; }
   .mini[data-mini-tools=idle][data-instrument=tech] .instrument-tools svg { transform:translateY(calc(-10 * var(--u))); }
   .mini[data-mini-tools=idle][data-instrument=dial] .instrument-tools button::before,
   .mini[data-mini-tools=idle][data-instrument=dial] .instrument-tools svg {

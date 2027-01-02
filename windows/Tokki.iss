@@ -281,3 +281,7 @@ begin
   SetupOptions;
   SetupProgress;
 end;
+
+#ifdef RustDesktop
+#include "..\desktop\windows\retire.iss"
+#endif

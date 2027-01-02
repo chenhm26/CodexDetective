@@ -2,6 +2,7 @@ __pycache__/
 *.py[cod]
 capture/CodexSpeedCapture.exe
 .tokki-build/
+/target/
 release/
 /sync/
 # 本机验收资料和同步记录可能包含私人数据。

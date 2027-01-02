@@ -1,23 +1,23 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ArrowRight, ChevronRight, CircleHelp, Maximize2, Minimize2, Pause, PictureInPicture2, Play, ScanSearch, Search, Star, Rows3, Gauge, Settings } from 'lucide-react'
-import { Segments, initialAppearance } from './Controls.jsx'
+import { Segments, initialAppearance, useAppearance } from './Controls.jsx'
 import { Audit, Instrument, TaskName } from './Instrument.jsx'
 import { MiniPreview, MiniView } from './MiniView.jsx'
 import { Leaderboard, PeakButton, peakHint } from './Leaderboard.jsx'
 import { ClosePrompt, WindowControls, WindowResize } from './WindowControls.jsx'
 import { Navigation, useReducedMotion } from './MotionUI.jsx'
-import { clock, count, demoData, displayedTask, emptyResults, findSessions, formatSpeed, isRemote,
+import { clock, count, demoData, displayedTask, emptyResults, findSessions, formatSpeed, isRemote, routeDescription, routeLabel,
   labelState, peakModelText, pickRows, refreshTable, remoteHint, remoteSpeedHelp, sessionLabel, speedSummary, sshHint, sshLabel, taskDetail, taskIdentity } from './sessions.mjs'
 
 import { mergeSessions, readLocal } from './local.mjs'
-import { desktopBridge } from './desktop.mjs'
+import { desktopBridge, versionLabel } from './desktop.mjs'
 import { AlertBanner, AlertButton, AlertPanel, useAlerts } from './Alerts.jsx'
 import { HeaderSun } from './WeekSun.jsx'
 import { HistoryView } from './History.jsx'
 import { Fee } from './Fee.jsx'
 import { dayLabel, historyEntry } from './history.mjs'
 import { Dialog } from './Dialog.jsx'
-import { RemoteSpeedGuide } from './CaptureGuide.jsx'
+import { captureLabel, RemoteSpeedGuide } from './CaptureGuide.jsx'
 import { CommonIssues } from './CommonIssues.jsx'
 import { Subscription } from './Subscription.jsx'
 import { QuotaLink } from './Quota.jsx'
@@ -85,26 +85,33 @@ function Header({table,paused,setPaused,tab,setTab,historyState,tools,center,con
   const motion = paused ? '播放角色动画' : '暂停角色动画'
   const expand = full ? '退出全屏' : '全屏'
   const miniLabel = tools.desktop?'打开悬浮窗':'预览悬浮窗'
+  const captureStatus = live && (tools.active || tools.phase!=='idle') && captureLabel(tools)
   return <>
     <header>
-      <h1 title="Codex 侦探姬 0.2.35 · 非官方会话监控工具">
+      <h1 title={'Codex 侦探姬 '+versionLabel()+' · 非官方会话监控工具'}>
         <img width="42" height="42" alt="" src="./detective.png"/><span>Codex 侦探姬</span>
       </h1>
       <h2 className="page-heading">{tabs[tab]}</h2>
-      <div className={'connection'+(!live?' sample':disconnected?' error':'')} role="status">{status}</div>
+      <div className={'connection'+(!live?' sample':disconnected?' error':'')} role="status">
+        {status}
+        {captureStatus&&<span className="capture-status">{captureStatus}</span>}
+      </div>
       {center.weekReset&&<HeaderSun reset={center.weekReset}/>}
-      <AlertButton center={center}/>
-      {live && <ToolButtons tools={tools}/>}
-      {tab===0 && (tools.desktop||!live) && !full && <button className="mini-button" aria-label={miniLabel}
-        title={miniLabel} disabled={!!tools.busy} onClick={tools.desktop?()=>tools.send('compact',{enabled:true}):previewMini}>
-        <PictureInPicture2/></button>}
-      {tab===0 && <button aria-label={motion} title={motion} onClick={()=>setPaused(!paused)}>
-        {paused?<Play/>:<Pause/>}
-      </button>}
-      {document.fullscreenEnabled && <button aria-label={expand} title={expand}
-        onClick={()=>full ? document.exitFullscreen() : document.documentElement.requestFullscreen()}>
-        {full?<Minimize2/>:<Maximize2/>}
-      </button>}
+      <div className="header-actions" role="group" aria-label="常用操作">
+        <AlertButton center={center}/>
+        {live && <ToolButtons tools={tools}/>}
+        {(tools.desktop||!live) && <button className="mini-button" aria-label={miniLabel}
+          title={full?'请先退出全屏再'+miniLabel:miniLabel} disabled={full||!!tools.busy}
+          onClick={tools.desktop?()=>tools.send('compact',{enabled:true}):previewMini}>
+          <PictureInPicture2/></button>}
+        <button aria-label={motion} title={motion} onClick={()=>setPaused(!paused)}>
+          {paused?<Play/>:<Pause/>}
+        </button>
+        {document.fullscreenEnabled && <button aria-label={expand} title={expand}
+          onClick={()=>full ? document.exitFullscreen() : document.documentElement.requestFullscreen()}>
+          {full?<Minimize2/>:<Maximize2/>}
+        </button>}
+      </div>
       {controls}
     </header>
     <Navigation {...{tabs,tab,setTab}} attention={!!center.account?.item||center.risks.length>0||center.current.some(e=>e.kind==='compact')}>
@@ -129,16 +136,17 @@ function Report({s}) {
 // still change without a new batch, so it is passed separately.
 const SessionCells=memo(function SessionCells({s,selected,pinned,label,detail,dense,failed,helpLabel}) {
   const remote=isRemote(s)
-  const missing=remote&&s.minute_tokens==null
+  const missing=remote?s.minute_tokens==null:s.rate==null
   const sourceHint=failed?'等待重连':remoteHint(s,helpLabel)
   return <>
-    <td title={[sessionLabel(s),s.project,'会话设置 '+s.model,detail].filter(Boolean).join(' · ')}>
+    <td title={[sessionLabel(s),s.project,routeLabel(s),'会话设置 '+s.model,detail].filter(Boolean).join(' · ')}>
       <div className="session-title">
         <button className="favorite" aria-label={'收藏 '+s.name} aria-pressed={pinned}
           title={pinned?'取消收藏':'收藏并排在前面'}><Star/></button>
         <button className="session-name" aria-pressed={selected} aria-label={remote?s.device+' '+s.name:s.name}>
           <span className="row-name">{remote&&<span className="device-mark">{s.device}</span>}<TaskName name={s.name}/></span>
-          {s.project&&<span className="project-name">{s.project}</span>}
+          {(s.project||s.route==='custom')&&<span className="project-name">
+            {[s.route==='custom'&&routeLabel(s),s.project].filter(Boolean).join(' · ')}</span>}
         </button>
       </div>
     </td>
@@ -257,16 +265,17 @@ function SessionStatus({detail,time,failed,ssh}) {
   if(help) return <>{title}<RemoteSpeedGuide help={help} bridge={desktop}/></>
   return <>
     {title}
-    <p>{taskDetail(detail,time,failed)} · {isRemote(detail)?detail.device:'本机会话'}</p>
-    <dl>{[['近 60 秒',failed?'等待重连':formatSpeed(detail.rate)+' tok/s'],
+    <p>{taskDetail(detail,time,failed)} · {isRemote(detail)?detail.device:'本机会话'} · {routeLabel(detail)}</p>
+    <dl>{[['近 60 秒',failed?'等待重连':detail.rate==null?'—':formatSpeed(detail.rate)+' tok/s'],
       ...(detail.peak?[['本会话最高',formatSpeed(detail.peak.speed/10)+' tok/s'],
         ['纪录模型',peakModelText(detail.peak.model)],
         ['首次达到',new Date(detail.peak.at*1000).toLocaleString('zh-CN')]]:[]),
-      ['上批速度',formatSpeed(detail.batch)+' tok/s'],
+      ['上批速度',detail.batch==null?'—':formatSpeed(detail.batch)+' tok/s'],
       ['上批回报',clock(detail.at)],['会话设置',detail.model],['请求模型',detail.requested],['回包模型',detail.reported],
-      ['核对结果',detail.status],['本轮输出',count(detail.total)+' tokens'],['API 估值',<Fee row={{usd:detail.turn_usd,partial:detail.turn_partial}}/>]].map(
+      ['核对结果',detail.status],['渠道依据',routeDescription(detail)],
+      ['本轮输出',detail.total==null?'—':count(detail.total)+' tokens'],['API 估值',<Fee row={{usd:detail.turn_usd,partial:detail.turn_partial}}/>]].map(
         ([label,value])=><div key={label}><dt>{label}</dt><dd>{value||'—'}</dd></div>)}</dl>
-    <p>{failed?'等待重连':remoteHint(detail)||'API 估值仅供比较，不代表订阅扣款。'}</p>
+    <p>{failed?'等待重连':remoteHint(detail)||'API 等值仅供比较。实际扣款请查看服务商账单。'}</p>
   </>
 }
 
@@ -328,7 +337,7 @@ function LiveView({table,paused,range,setRange,select,combined,setCombined,tools
         <div className="search-tools">
           <label title="Ctrl 或 ⌘ + F 搜索，空格分隔多个关键词，方向键定位，回车选择">
             <Search/><input type="search" ref={search} placeholder="会话、项目、模型" aria-label="搜索会话、项目或设备"
-              aria-keyshortcuts="Control+f Meta+f" aria-description="支持设备和模型。空格分词，方向键定位，回车选择。"
+              aria-keyshortcuts="Control+f Meta+f" aria-description="支持设备、模型和渠道。空格分词，方向键定位，回车选择。"
               value={query} onChange={e=>changeFilter({query:e.target.value})}/>
           </label>
           <DeviceFilter rows={table.allRows} device={device} change={device=>changeFilter({device})}/>
@@ -400,8 +409,98 @@ function useSmallWindow(){
   return small
 }
 
-export function App({previewPrefs,openMini=false}) {
-  const [appearance,setAppearance]=useState(initialAppearance)
+// On Linux, only the dashboard collects sessions or writes preferences.
+// Host authentication and the sending WebView decide the direction of each packet.
+const dual=desktop?.platform==='linux'&&!!window.detectiveHost
+const packets=new Map()
+let packetId=0
+if(dual)window.dualRead=id=>{
+  const value=packets.get(id)
+  packets.delete(id)
+  return value
+}
+function relay(value){
+  const id=++packetId
+  packets.set(id,value)
+  desktop.postMessage({action:'dual.signal',id})
+}
+
+function Companion(){
+  const [state,receive]=useState(null)
+  useLayoutEffect(()=>{
+    function message({data}){
+      if(!data?.dualPacket?.table)return
+      const next=data.dualPacket
+      receive(old=>{
+        // Maintain the original notification edge when serializing an unchanged list.
+        if(old&&JSON.stringify(old.center.arrival)===JSON.stringify(next.center.arrival)){
+          return {...next,center:{...next.center,arrival:old.center.arrival}}
+        }
+        return next
+      })
+    }
+    desktop.addEventListener('message',message)
+    relay({type:'ready'})
+    return ()=>{
+      desktop.removeEventListener('message',message)
+    }
+  },[])
+  const center={prefs:{appearance:initialAppearance},...state?.center,desktop:true,updatePrefs:patch=>relay({type:'prefs',patch})}
+  useAppearance(center)
+  if(!state)return null
+  const restore=item=>relay({type:'restore',item:typeof item==='object'?item?.id:item})
+  const followFromMini=task=>relay({type:'follow',key:task.key})
+  // A refresh can change the default selection while the native list has keyboard focus.
+  return <MiniView selectionFromTable {...state} {...{center,restore,followFromMini}} bridge={desktop}
+    setCombined={(all,task)=>relay({type:'follow',key:all?null:task?.key})}
+    closeWindow={()=>restore(null)}/>
+}
+
+function useCompanion({table,combined,setCombined,center,restore,followFromMini},paused,updateVersion){
+  const last=useRef('')
+  useLayoutEffect(()=>{
+    if(!dual)return
+    const {prefs,pending,weekReset,error,count,muted,arrival}=center
+    const {rows,allRows,time,selected,meter,filtered,failed,remoteUnavailable,speeds,peaks}=table
+    const packet={table:{rows,allRows,time,selected,meter,filtered,failed,remoteUnavailable,speeds,peaks},
+      combined,paused,updateVersion,center:{prefs,pending,weekReset,error,count,muted,arrival}}
+    const text=JSON.stringify(packet)
+    if(text!==last.current){
+      last.current=text
+      relay(packet)
+    }
+    function message({data}){
+      const v=data?.dualPacket
+      if(!v)return
+      if(v.type==='ready')relay(packet)
+      if(v.type==='follow'){
+        const row=rows.find(row=>row.key===v.key)
+        if(row)followFromMini(row)
+        else if(v.key===null)setCombined(true)
+      }
+      if(v.type==='restore'){
+        if(v.item==null||['peaks','inbox','update'].includes(v.item))restore(v.item)
+        else {
+          const item=pending.find(item=>item.id===v.item)
+          if(item)restore(item)
+        }
+      }
+      if(v.type==='prefs'){
+        const {miniPinned,miniSize}=v.patch??{}
+        if(typeof miniPinned==='boolean')center.updatePrefs({miniPinned})
+        else if(['standard','small','tech','cloud','dial'].includes(miniSize))center.updatePrefs({miniSize})
+      }
+    }
+    desktop.addEventListener('message',message)
+    return ()=>desktop.removeEventListener('message',message)
+  })
+}
+
+export function App(props){
+  return dual&&document.getElementById('root').dataset.compact==='true'?<Companion/>:<Dashboard {...props}/>
+}
+
+function Dashboard({previewPrefs,openMini=false}) {
   const [range,setRange] = useState('active')
   const [tab,setTab] = useState(0)
   const reduced=useReducedMotion()
@@ -413,6 +512,7 @@ export function App({previewPrefs,openMini=false}) {
   const [data,selectRow] = useSessions(range)
   const [filters,setFilters]=useState(allSessions)
   const center=useAlerts(data,desktop,live?undefined:previewPrefs)
+  const [appearance,setAppearance]=useAppearance(center)
   const {prefs}=center
   useEffect(()=>{
     if(!center.windows)return
@@ -601,18 +701,17 @@ export function App({previewPrefs,openMini=false}) {
   const controls=framed&&<WindowControls maximized={tools.maximized} command={command}/>
   const resize=framed&&!tools.maximized&&<WindowResize
     start={edge=>desktop.postMessage({id:3,action:'window.resize',edge})}/>
-  const mini={table,combined,setCombined,paused,center,restore,followFromMini}
-  if(tools.compact) return <>
-    <MiniView {...mini} busy={!!tools.busy} error={tools.feedback?.error} updateVersion={tools.updateVersion}
-      frame={framed?desktop:null} closeWindow={framed?()=>command('close'):()=>restore(null)}/>
-    {resize}
-  </>
+  const still=paused||tools.hidden
+  const mini={table,combined,setCombined,paused:still,center,restore,followFromMini}
+  useCompanion(mini,paused,tools.updateVersion)
+  if(tools.compact) return <MiniView {...mini} busy={!!tools.busy} error={tools.feedback?.error} updateVersion={tools.updateVersion}
+    bridge={desktop} resize={resize} frame={framed?desktop:null} closeWindow={framed?()=>command('close'):()=>restore(null)}/>
   const banner=!tools.view&&!tools.updateOpen&&!center.open&&!localPrompt&&!showPeaks&&<AlertBanner center={center} jump={jump} askActivity={tab===0}/>
   return <>
-  <main data-still={paused||reduced||preview?'true':undefined} className={tab===0&&dense?'dense':''}>
+  <main data-still={still||reduced||preview?'true':undefined} className={tab===0&&dense?'dense':''}>
     <Header {...{table,tab,paused,setPaused,historyState,tools,center,controls}} setTab={navigate} previewMini={()=>setPreview(true)}/>
     <div className="workspace" key={tab} onScrollCapture={rememberPosition}>
-    {tab===0 ? <LiveView paused={paused||preview} {...{table,range,setRange,select,combined,setCombined,tools,filters,setFilters,center,dense,jump,
+    {tab===0 ? <LiveView paused={still||preview} {...{table,range,setRange,select,combined,setCombined,tools,filters,setFilters,center,dense,jump,
       listRef,reveal,banner}} openPeaks={()=>setShowPeaks(true)} goBack={origin?goBack:null}/> :
       tab===5 ? <CommonIssues center={center} jump={jump}/> :
       tab===4 ? <Subscription {...{live,tools,billingDay,setBillingDay,prefs}} onState={setHistoryState}

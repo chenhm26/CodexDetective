@@ -20,7 +20,7 @@ export function formatUSD(value, compact=false) {
 }
 
 export function priceHint(row) {
-  const lines=['按请求模型的标准 API 价格折算，不代表订阅扣款']
+  const lines=['按请求模型的标准 API 价格折算。实际扣款请查看订阅或中转服务账单']
   if(Number.isFinite(row.inputs)) {
     lines.push('输入 '+row.inputs+'（含缓存读取 '+row.cached+'，写入 '+row.writes+'）')
   }
@@ -101,7 +101,13 @@ export function allowance(w) {
   return {value:sample.credits*(100-w.used)/w.delta,meter:w}
 }
 
-export function budgets(report) {
+export function quotaReport(report) {
+  return Array.isArray(report?.windows)&&report.windows.every(w=>
+    Number.isFinite(w?.minutes)&&Number.isFinite(w.used)&&Number.isFinite(w.reset))?report:null
+}
+
+export function budgets(raw) {
+  const report=quotaReport(raw)
   const windows=report?.windows??[]
   const plans=['plus','pro','pro_lite','pro_100','pro_200','pro_500','business','team']
   if(!report || !plans.includes(report.plan)) {

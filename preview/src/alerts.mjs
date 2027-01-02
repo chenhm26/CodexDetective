@@ -201,7 +201,7 @@ export function alertStep(previous,data,prefs) {
       add(current,'stall',key,sessionLabel(row)+' · '+taskDetail(row,time),row)
   }
   for(const a of data.alerts??[]){
-    const detail=[a.model,a.effort,a.length].filter(Boolean).join(' · ')
+    const detail=[a.custom&&'自定义渠道',a.model,a.effort,a.length].filter(Boolean).join(' · ')
     add(current,'slow',detail,detail+' tokens')
   }
   if(continuous){

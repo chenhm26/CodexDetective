@@ -40,11 +40,11 @@ export function cloudOutlines(root,images){
     // Keep a continuous path from the cloud to the three detached buttons.
     const {width:w,height:h}=box
     ctx.beginPath()
-    ctx.moveTo(.55*w,.29*h)
-    ctx.lineTo(.9*w,.13*h)
-    ctx.lineTo(.97*w,.45*h)
+    ctx.moveTo(.48*w,.29*h)
+    ctx.lineTo(.93*w,.11*h)
+    ctx.lineTo(.99*w,.45*h)
     ctx.lineTo(.93*w,.62*h)
-    ctx.lineTo(.55*w,.55*h)
+    ctx.lineTo(.48*w,.69*h)
     ctx.fill()
   })
 }

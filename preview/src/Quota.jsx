@@ -244,9 +244,9 @@ function Method({meter}) {
   </details>
 }
 
-export function QuotaView({data,live,failed,children,now,prefs,rateMode,setRateMode}) {
+export function QuotaView({data,report,live,failed,children,now,prefs,rateMode,setRateMode}) {
   const [source,setSource]=useState('included')
-  const {period=[],report,remoteCount=0,unverified=0,remoteIncomplete}=data.quota??{}
+  const {period=[],remoteCount=0,unverified=0,remoteIncomplete}=data.quota??{}
   const incompatible=data.quota?.tariff!==currentEdition.id
   const actual=costs(period,null,rateMode)
   const budget=budgets(report)[source]

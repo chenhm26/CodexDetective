@@ -34,14 +34,18 @@ async page => {
     }})
   })
   let capturing=false
-  const rows=[{name:'测试会话',key:'1111111111111111',model:'demo',at:100,rate:3.2,total:192,
-    requested:'demo',reported:'未采集',status:'未采集',recent:[]}]
+  const rows=[{name:'测试会话',key:'1111111111111111',route:'default',model:'demo',at:100,rate:3.2,total:192,
+    requested:'demo',reported:'未采集',status:'未采集',recent:[]},
+    {name:'自定义渠道',key:'2222222222222222',route:'custom',routeEvidence:'override',probeAllowed:false,model:'vendor/claude-3.5:free',at:100,rate:1,total:60,
+    requested:'vendor/claude-3.5:free',reported:'未采集',status:'未采集',recent:[]}]
   await page.route('**/sessions/*',r=>r.fulfill({json:{time:101,rows,skipped:0,capturing}}))
   const click=name=>page.getByRole('button',{name,exact:true}).click({timeout:3200})
   const panel=page.getByRole('dialog')
   const has=text=>panel.getByText(text,{exact:false}).first().waitFor({timeout:3000})
   const actions=()=>page.evaluate(()=>window.log.map(m=>m.action).join(','))
   const check=async()=>{
+    // Measure the bottom sheet after its entrance, including when motion is enabled.
+    await panel.evaluate(d=>Promise.all(d.getAnimations().map(animation=>animation.finished)))
     for(const width of [320,390,768,1024,1366]){
       await page.setViewportSize({width,height:width===768?520:800})
       const fit=await panel.evaluate(d=>document.documentElement.scrollWidth<=innerWidth+1 &&
@@ -95,6 +99,17 @@ async page => {
     await check()
     await click('窗口置顶')
     await page.waitForSelector('.pin-tool[aria-pressed=true]',{timeout:2300})
+    await panel.locator('select').selectOption(rows[1].key)
+    await panel.getByText(/疑似中转/).waitFor()
+    await panel.getByRole('button',{name:'独立检测'}).getByText(/请导入原服务的回包/).waitFor()
+    await click('独立检测')
+    await has('自定义渠道')
+    await has('其他地址')
+    if(await panel.getByRole('button',{name:'确认发送检测'}).count())throw Error('不能向默认线路发送中转模型')
+    await click('导入回包')
+    await has('Chat Completions')
+    await click('返回工具')
+    await panel.locator('select').selectOption(rows[0].key)
     await click('独立检测')
     await has('消耗额度')
     if((await actions()).includes('probe')) throw Error('未同意即检测')

@@ -14,6 +14,8 @@ from pathlib import Path
 
 THREAD = re.compile(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}")
 TAG = re.compile(r"[\w.:/-]{1,180}",re.ASCII)
+RESPONSE_ID = re.compile(r"(?!.*://)[\w.:/+-]{1,256}",re.ASCII)
+MODEL = re.compile(r"(?!.*://)(?=.{1,200}\Z)(?:[^\W_]|@cf/)[\w.:/@+()-]*")
 PREFIX = re.compile(rb'^\{"timestamp":"[^"]+",(?:"ordinal":\d+,)?"type":"(token_usage_record|turn_context|event_msg)"')
 MAX_READ = 8*1024*1024
 
@@ -125,6 +127,33 @@ def tag(value):
     return value if isinstance(value,str) and TAG.fullmatch(value) else ""
 
 
+def model_name(value):
+    return value if isinstance(value,str) and MODEL.fullmatch(value) else ""
+
+
+def usage_fields(raw):
+    """Normalize only numeric counters. Absent cache usage is not a cache miss."""
+    if not isinstance(raw,dict):
+        return {}
+    details = raw.get("input_tokens_details",raw.get("prompt_tokens_details"))
+    cached = details.get("cached_tokens") if isinstance(details,dict) else None
+    fields = dict(output_tokens=raw.get("output_tokens",raw.get("completion_tokens")),
+                  input_tokens=raw.get("input_tokens",raw.get("prompt_tokens")),
+                  cached_input_tokens=raw.get("cached_input_tokens",cached),
+                  cache_write_input_tokens=raw.get("cache_write_input_tokens",0))
+    return {key:n if type(n) is int and 0<=n<2**53 else None for key,n in fields.items()}
+
+
+def notice_counts(info, thread):
+    if not isinstance(info,dict) or info.get("thread_id",thread)!=thread:
+        return None
+    last = usage_fields(info.get("last_token_usage"))
+    total = usage_fields(info.get("total_token_usage")).get("output_tokens")
+    n = last.get("output_tokens")
+    if n is not None and total is not None and n<=total:
+        return last,total
+
+
 def creator_scope(account,user):
     return hashlib.sha256((str(account)+"\0"+str(user or "")).encode()).hexdigest()
 
@@ -161,35 +190,30 @@ def project(event, thread):
         return
     turn = tag(data.get("turn_id"))
     if kind=="token_usage_record" and data.get("thread_id")==thread:
-        usage,total = data.get("usage"),data.get("turn_token_usage")
-        if not isinstance(usage,dict):
-            return
+        usage,total = usage_fields(data.get("usage")),data.get("turn_token_usage")
         n = usage.get("output_tokens")
         if type(n) is not int or not 0<=n<2**53:
             return
-        fields = dict(thread_id=thread,turn_id=turn,response_id=tag(data.get("response_id")),
-                      model=tag(data.get("model")),usage=dict(output_tokens=n,**accounting(usage)))
-        m = total.get("output_tokens") if isinstance(total,dict) else None
+        response = data.get("response_id")
+        rid = response if isinstance(response,str) and RESPONSE_ID.fullmatch(response) else ""
+        fields = dict(thread_id=thread,turn_id=turn,response_id=rid,
+                      model=model_name(data.get("model")),usage=dict(output_tokens=n,**accounting(usage)))
+        m = usage_fields(total).get("output_tokens")
         if type(m) is int and n<=m<2**53:
             fields["turn_token_usage"] = dict(output_tokens=m)
     elif kind=="turn_context":
-        fields = dict(turn_id=turn,model=tag(data.get("model")))
+        fields = dict(turn_id=turn,model=model_name(data.get("model")))
         if tag(data.get("effort")):
             fields["effort"] = tag(data["effort"])
     elif kind=="event_msg" and data.get("type") in ("task_started","task_complete","turn_aborted"):
         fields = dict(type=data["type"],turn_id=turn)
     elif kind=="event_msg" and data.get("type")=="token_count":
-        info = data.get("info")
-        if not isinstance(info,dict) or info.get("thread_id",thread)!=thread:
+        counts = notice_counts(data.get("info"),thread)
+        if counts is None:
             return
-        last,total = info.get("last_token_usage"),info.get("total_token_usage")
-        if not isinstance(last,dict) or not isinstance(total,dict):
-            return
-        n,m = last.get("output_tokens"),total.get("output_tokens")
-        if type(n) is not int or type(m) is not int or not 0<=n<=m<2**53:
-            return
+        last,m = counts
         fields = dict(type="token_count",turn_id=turn,info=dict(
-            last_token_usage=dict(output_tokens=n,**accounting(last)),total_token_usage=dict(output_tokens=m)))
+            last_token_usage=dict(output_tokens=last["output_tokens"],**accounting(last)),total_token_usage=dict(output_tokens=m)))
     else:
         return
     return dict(timestamp=datetime.fromtimestamp(at,timezone.utc).isoformat(),type=kind,payload=fields)

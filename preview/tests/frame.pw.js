@@ -6,8 +6,10 @@ async page=>{
   const rows=[{name,project:'报表系统',key:'a'.repeat(16),rate:57.5,minute_tokens:3450,at:99,startedAt:80,finished:false,recent:[]}]
   let offline=false
   const meter={minutes:10080,used:36,at:100,plan:'pro'}
+  let alerts=Array.from({length:20},(_,i)=>({model:'示例 '+i,effort:'高',length:'1–500'}))
   await page.route('**/sessions/*',route=>offline?route.fulfill({status:503,json:{}}):
-    route.fulfill({json:{time:100,rows,meter,peaks:{speed:575,sessions:1}}}))
+    route.fulfill({json:{time:100,rows,meter,alerts,peaks:{speed:575,sessions:1}}}))
+  await page.route('**/history?*',route=>route.fulfill({json:{ready:false,sessions:[],progress:[1,2]}}))
   const resize=page.locator('.window-resize')
   if(await button('关闭窗口').count()||await resize.count())throw Error('普通页面不应接管窗口')
   await page.route(host,async route=>{
@@ -18,6 +20,7 @@ async page=>{
   await page.addInitScript(()=>{
     const host=new EventTarget()
     const reply=data=>host.dispatchEvent(new MessageEvent('message',{data}))
+    window.visibility=windowHidden=>reply({windowHidden})
     let maximized=false
     window.commands=[]
     host.postMessage=m=>{
@@ -40,6 +43,9 @@ async page=>{
       const actions=el.querySelectorAll('button')
       if(getComputedStyle(el).webkitAppRegion!=='drag')return '没有拖动区'
       if(el.scrollWidth>el.clientWidth+1||el.getBoundingClientRect().right>innerWidth+1)return '顶栏溢出'
+      const badge=el.querySelector('.alert-button b')
+      if(badge&&badge.getBoundingClientRect().right>el.querySelector('.capture-entry').getBoundingClientRect().left)
+        return '提醒角标遮挡采集入口'
       for(const b of actions){
         const r=b.getBoundingClientRect()
         if(!r.width)continue
@@ -74,16 +80,61 @@ async page=>{
     })
     if(issue)throw Error(issue)
   }
+  async function checkHeader(){
+    const actions=page.locator('header button:visible')
+    const layout=()=>actions.evaluateAll(buttons=>buttons.map(b=>{
+      const {x,y,width,height}=b.getBoundingClientRect()
+      return [b.getAttribute('aria-label'),x,y,width,height]
+    }))
+    const expected=await layout()
+    if(expected.length!==9)throw Error('桌面主窗应有九个按钮 '+JSON.stringify(expected))
+    for(const name of ['请求明细','异常记录','统计分析','订阅额度','常见问题','实时监控']){
+      await button(name).click()
+      const actual=await layout()
+      if(JSON.stringify(actual)!==JSON.stringify(expected))throw Error(name+' 顶栏变化 '+JSON.stringify(actual))
+    }
+    const consistent=await actions.evaluateAll(buttons=>buttons.every(b=>{
+      const style=getComputedStyle(b)
+      return b.offsetWidth===b.offsetHeight&&b.offsetWidth===buttons[0].offsetWidth&&
+        style.borderRadius==='50%'&&style.backgroundColor===getComputedStyle(buttons[0]).backgroundColor
+    }))
+    if(!consistent)throw Error('顶栏按钮的尺寸、圆角或背景不一致')
+  }
   try{
     await page.reload()
     await button('打开悬浮窗').waitFor()
-    for(const width of [390,520,620,772,810,900,1024,1151,1366,1920])await fits(width,710,'header')
+    await button('核对模型名（可选）').waitFor()
+    await button('20 条提醒').waitFor()
+    await page.emulateMedia({reducedMotion:'no-preference'})
+    await button('暂停角色动画').waitFor()
+    await page.evaluate(()=>window.visibility(true))
+    await page.locator('main[data-still]').waitFor({timeout:2000})
+    await page.evaluate(()=>window.visibility(false))
+    await page.locator('main:not([data-still])').waitFor()
+    await button('暂停角色动画').click()
+    await page.evaluate(()=>{window.visibility(true);window.visibility(false)})
+    await button('播放角色动画').waitFor()
+    await page.emulateMedia({reducedMotion:'reduce'})
+    await checkHeader()
+    for(const width of [320,390,520,620,772,810,900,1024,1151,1366,1920]){
+      await fits(width,710,'header')
+      if(width===320||width===772)await checkHeader()
+    }
     await checkResize()
     await button('最大化窗口').click()
     await button('还原窗口').waitFor()
     if(await resize.count())throw Error('最大化时不应保留缩放区')
     await button('还原窗口').click()
+    alerts=[]
+    await button('提醒与偏好').waitFor()
     await button('跟随选中').click()
+    await button('请求明细').click()
+    await button('全屏').click()
+    await button('退出全屏').waitFor()
+    if(!await button('打开悬浮窗').isVisible()||!await button('打开悬浮窗').isDisabled())
+      throw Error('全屏时应保留悬浮窗入口并暂时禁用')
+    await button('退出全屏').click()
+    await button('全屏').waitFor()
     await button('打开悬浮窗').click()
     for(const width of [352,310,292])await fits(width,151,'.mini-bar')
     await checkResize()
@@ -170,13 +221,15 @@ async page=>{
     await page.keyboard.press('Escape')
     await button('返回主窗口').click()
     await fits(900,640,'header')
+    await page.getByRole('heading',{name:'请求明细',exact:true}).waitFor()
     await button('关闭窗口').click()
     const cmds=await page.evaluate(()=>window.commands)
     if(cmds.map(m=>m.action).join()!=='window.toggle,window.toggle,window.close,window.close'||
       cmds.some(m=>Object.keys(m).length!==2))throw Error('窗口指令不匹配')
-    return '原生回退、主窗十档宽度、长标题、两种悬浮窗、子面板、拖动区和窗口指令'
+    return '原生回退、主窗六页九个按钮、十一档宽度、明细页往返悬浮窗、拖动区和窗口指令'
   }finally{
     await page.unroute(host)
     await page.unroute('**/sessions/*')
+    await page.unroute('**/history?*')
   }
 }

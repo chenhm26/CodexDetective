@@ -10,11 +10,18 @@ permissions:
   contents: read
 
 jobs:
-  windows:
-    runs-on: windows-latest
-    timeout-minutes: 20
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, macos-15, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
     env:
       PYTHONUTF8: "1"
+      RUSTUP_TOOLCHAIN: "1.101.0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -26,37 +33,40 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.12"
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
-        with:
-          go-version: "1.26.x"
-          cache: false
-      - run: npm --prefix preview ci
-      - run: npm --prefix preview run offline
-      - run: npm --prefix preview test
-      - run: go test ./capture/main.go ./capture/main_test.go
-      - run: python -m pip install -r windows/requirements.txt
-      - run: python -B -m unittest -q
-      - run: python -B -m unittest -q preview.test_history preview.test_live preview.test_cycles preview.test_monthly preview.test_pricing
-      - run: python windows/build.py --output release/ci
-
-  linux:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
-        with:
-          node-version: "24"
-          package-manager-cache: false
-      - run: |
+      - if: runner.os == 'Windows'
+        name: Add the Windows SDK resource compiler
+        run: |
+          $sdk = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
+          $rc = Get-ChildItem -Path "$sdk\*\x64\rc.exe" | Sort-Object FullName -Descending | Select-Object -First 1
+          if (!$rc) { throw 'Missing Windows SDK' }
+          $rc.DirectoryName | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - if: runner.os == 'Linux'
+        run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends python3 python3-cryptography python3-gi zstd ca-certificates \
-            gir1.2-gtk-3.0 gir1.2-webkit2-4.1 gir1.2-notify-0.7 desktop-file-utils \
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config libgtk-3-dev \
+            libwebkit2gtk-4.1-dev libdbus-1-dev libxdo-dev ca-certificates libnotify-bin \
             dbus-x11 xvfb xauth fonts-wqy-microhei
+      - run: rustup toolchain install 1.101.0 --profile minimal --component rustfmt,clippy --no-self-update
       - run: npm --prefix preview ci
-      - run: npm --prefix preview run offline
-      - run: /usr/bin/python3 -B -m unittest -q test_linux test_linux_build test_updates test_tokki test_desktop_actions test_ssh_sync preview.test_history
-      - run: dbus-run-session -- xvfb-run -a -s "-screen 0 1440x1000x24" /usr/bin/python3 -B linux/build.py --output release/ci
-      - run: cd release/ci && sha256sum -c *.deb.sha256
+      - run: python -B desktop/build.py --prepare
+      - run: python -B -m unittest -q desktop.tests.test_build
+      - run: cargo fmt --all -- --check
+      - run: python -B desktop/build.py --dev
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+      - if: runner.os == 'Windows'
+        run: |
+          python -B desktop/tests/transport.py target/debug/codex-capture.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $result = Start-Process -FilePath target/debug/codex-detective.exe -ArgumentList '--check-package' -WindowStyle Hidden -Wait -PassThru
+          exit $result.ExitCode
+      - if: runner.os == 'macOS'
+        run: |
+          test "$(uname -m)" = arm64
+          python -B desktop/tests/transport.py target/debug/codex-capture
+          target/debug/codex-detective --check-package
+          target/debug/codex-detective --check
+      - if: runner.os == 'Linux'
+        run: |
+          target/debug/codex-detective --check-package
+          dbus-run-session -- xvfb-run -a -s "-screen 0 1440x1000x24" target/debug/codex-detective --check

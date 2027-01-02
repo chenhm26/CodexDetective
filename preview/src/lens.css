@@ -1,11 +1,44 @@
 .mini-preview:has(.mini:is([data-lens],[data-cloud],[data-instrument])) {
   background:transparent; box-shadow:none; border-radius:0;
 }
-/* Shaped Windows widgets are composited directly over the desktop. */
-html:has(#root[data-frame] main:is([data-lens],[data-cloud],[data-instrument])),
-body:has(#root[data-frame] main:is([data-lens],[data-cloud],[data-instrument])),
-#root[data-frame]:has(main:is([data-lens],[data-cloud],[data-instrument])),
-#root[data-frame] .framework7-root:has(main:is([data-lens],[data-cloud],[data-instrument])) { background:transparent; }
+/* The area outside the face and its activity list shows the desktop. */
+:is(html,body):has(#root[data-platform=linux][data-runtime=rust] .mini-stage),
+#root[data-platform=linux][data-runtime=rust]:has(.mini-stage),
+#root[data-platform=linux][data-runtime=rust] .framework7-root:has(.mini-stage),
+html:has(#root[data-frame] .mini-stage), body:has(#root[data-frame] .mini-stage),
+#root[data-frame]:has(.mini-stage), #root[data-frame] .framework7-root:has(.mini-stage) { background:transparent; }
+/* X11 compatibility surface. GTK clips the whole card, including its input
+   region, so the space around the artwork can be grabbed too. */
+:root[data-mini-surface=solid] .mini-area {
+  background:var(--field); overflow:hidden; border-radius:18px; cursor:grab;
+}
+:root[data-mini-surface=solid] .mini-area::after {
+  content:""; position:absolute; inset:0; pointer-events:none; border-radius:inherit;
+  box-shadow:inset 0 0 0 1px var(--rule);
+}
+:root[data-mini-surface=solid] .mini .cloud-window { width:calc(min(100cqw,150cqh) - 20px); }
+:root[data-mini-surface=solid] .mini .cloud-window .cloud-tools button {
+  width:min(30px,9cqw); height:min(30px,9cqw);
+}
+:root[data-mini-surface=solid] .mini .lens { width:min(92cqw,77.97cqh); height:min(108.56cqw,92cqh); }
+:root[data-mini-surface=solid] .activity-anchor:is([data-side=left],[data-side=right]) {
+  padding:0; background:var(--surface); border-radius:18px; overflow:hidden;
+}
+:root[data-mini-surface=solid] .activity-anchor:is([data-side=left],[data-side=right])::after { display:none; }
+:root[data-mini-surface=solid] .activity-anchor:is([data-side=left],[data-side=right]) .mini-activity-list {
+  height:100%; border-radius:18px;
+}
+/* Keep the background of the macOS overlay clear, including the gap around the list. */
+:is(html,body):has(#root[data-platform=macos][data-runtime=rust] .mini-stage),
+#root[data-platform=macos][data-runtime=rust]:has(.mini-stage),
+#root[data-platform=macos][data-runtime=rust] .framework7-root:has(.mini-stage) { background:transparent; }
+/* A non-key WebKit window can suspend a fade on the first transparent frame. */
+#root[data-platform=macos][data-runtime=rust] .activity-anchor { animation:none; }
+/* On Windows a fully transparent pixel can pass the mouse through even
+   inside SetWindowRgn. Keep the shaped hover paths hit-testable. */
+#root[data-frame] .mini-stage:has(.mini[data-mini-tools=shown]:is([data-cloud],[data-instrument]),.activity-anchor) {
+  background:rgb(0 0 0 / .008);
+}
 main.mini:is([data-lens],[data-cloud],[data-instrument]) { display:grid; grid-template:1fr/1fr; place-items:center; background:transparent; }
 .lens {
   width:min(100cqw,84.74576cqh); height:min(118cqw,100cqh);
@@ -96,12 +129,12 @@ main.mini:is([data-lens],[data-cloud],[data-instrument]) { display:grid; grid-te
   outline:none; box-shadow:inset 0 0 0 1.5px #c8e6ff; border-radius:9cqw;
 }
 .mini .lens .lens-readout {
-  position:absolute; width:54%; left:24%; top:36%; height:31%;
+  position:absolute; width:54%; left:24%; top:35%; height:28.8%;
   display:grid; place-items:center; text-align:center; font-weight:600;
 }
 .lens-value {
-  position:absolute; top:49%; transform:translateY(-50%);
-  font:750 calc(86cqw / var(--digits))/1 "Segoe UI",system-ui,sans-serif;
+  position:absolute; top:46%; transform:translateY(-50%); color:#cde7ff;
+  font:750 calc(82cqw / var(--digits))/1 "Segoe UI",system-ui,sans-serif;
   letter-spacing:-.015em; white-space:nowrap;
 }
 .lens-unit { position:absolute; top:85%; transform:translateY(-50%); font-size:7.4cqw; color:#cac9df; }
@@ -110,16 +143,21 @@ main.mini:is([data-lens],[data-cloud],[data-instrument]) { display:grid; grid-te
   justify-content:center; align-items:center; white-space:nowrap;
   font-size:5.9cqw; line-height:1.25; font-weight:600;
 }
-.lens-info { top:72.5%; max-width:44%; color:#acd9ff; }
+.lens-info { top:68.5%; max-width:51%; font-size:5.45cqw; color:#acd9ff; }
+.mini .lens .lens-info button.mini-active { gap:.24em; color:inherit; font-size:inherit; padding-block:1cqw; }
+.lens-info .lens-quota { border-left:1px solid #aaa7da80; padding-left:.52em; margin-left:.52em; }
+.lens-info:has([data-long], [data-wide], .lens-notice) { font-size:4.55cqw; }
+.lens-info .lens-notice { margin-left:.5em; }
+.mini .lens .lens-info .lens-notice button { font-size:4.6cqw; }
 .lens-info>span { text-overflow:ellipsis; overflow:hidden; }
 .lens-art:is([data-low],[data-stale]) .lens-info { color:#ffca88; }
 .lens-caption {
-  left:50%; top:10%; max-width:76%; font-size:5.4cqw; opacity:0; color:#e2e7ff;
+  left:50%; top:6%; max-width:76%; font-size:5.4cqw; opacity:0; color:#e2e7ff;
 }
 .lens-caption .task-name { color:inherit; font-size:inherit; }
 .mini .lens-caption svg { flex:none; width:6cqw; height:6cqw; }
 .lens-caption[data-visible] { opacity:1; }
-.lens-record { top:39%; color:#ffe395; font-size:5.5cqw; gap:1cqw; pointer-events:none; }
+.lens-record { top:37%; color:#ffe395; font-size:5.5cqw; gap:1cqw; pointer-events:none; }
 .mini .lens-record svg { width:6cqw; height:6cqw; }
 .mini .lens .lens-bell,.mini .lens .mini-pin {
   position:absolute; transform:translate(-50%,-50%); border-radius:50%;
@@ -146,7 +184,6 @@ main.mini:is([data-lens],[data-cloud],[data-instrument]) { display:grid; grid-te
 .mini .lens .lens-tools .mini-close:hover { background:#9f385f; border-color:#ffbdd6; }
 .mini .lens .lens-tools button:active { filter:brightness(.9); }
 .mini .lens .lens-tools svg { width:8.6cqw; height:8.6cqw; stroke-width:2.3; }
-.lens-art:is(:hover,:has(:focus-visible)) .lens-caption { opacity:1; }
 .lens-art:is([data-record],[data-week]) .lens-caption { opacity:0; }
 .mini .lens .lens-version { position:absolute; left:15%; top:50%; width:12cqw; height:12cqw; }
 .mini .lens-version svg { width:10cqw; height:10cqw; fill:#0859aa; }

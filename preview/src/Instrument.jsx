@@ -156,6 +156,8 @@ export function Instrument({speeds,selected:s,paused,stale,combined,setCombined,
   speedHelp,showHelp}){
   const raw=stale?null:combined?speeds?.total:s?.rate
   const rate=Number.isFinite(raw)?Number(formatSpeed(raw)):null
+  const detail=s&&(stale?'实时读数已暂停':taskDetail(s,time)+
+    (s.finished&&s.endedAt!=null?' · '+clock(s.endedAt):'')+(speedHelp?' · '+speedHelp.label:''))
   return <section className="instrument" aria-label="实时速度">
     <Gauge {...{rate,combined,setCombined,speeds,filtered,dense}} selected={s}/>
     <div className="current" role="region" aria-label="选中会话">
@@ -166,8 +168,7 @@ export function Instrument({speeds,selected:s,paused,stale,combined,setCombined,
           {s.peak&&<span className="selected-peak" title={'纪录模型 · '+peakModelText(s.peak.model)}>
             <span>最高 {formatSpeed(s.peak.speed/10)} tok/s</span> · {peakModelText(s.peak.model,true)}
           </span>}
-          <span>{stale?'实时读数已暂停':taskDetail(s,time)}
-            {!stale&&s.finished&&s.endedAt!=null&&' · '+clock(s.endedAt)}{speedHelp&&' · '+speedHelp.label}</span>
+          <span title={detail}>{detail}</span>
         </div>}
       </div>
       {stale?<div className="trend"><span>等待新的速度数据</span></div>:

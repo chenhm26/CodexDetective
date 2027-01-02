@@ -1,7 +1,53 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { findSessions, peakModelText, taskDetail } from '../src/sessions.mjs'
+import { canProbe, findSessions, miniActivity, peakModelText, routeDescription, routeLabel, taskDetail } from '../src/sessions.mjs'
 import { mergeSessions } from '../src/local.mjs'
+
+test('悬浮窗按项目显示所有活动任务，等待工具和确认也计入，历史和纯远程目录不计入',()=>{
+  const remote={origin:'remote-control',device:'远程 A',project:'开发',finished:null}
+  const allRows=[
+    {key:'a',project:'开发',rate:18.6},{key:'b',project:'开发',activity:'approval'},
+    {key:'c',project:'测试',activity:'tool'},{key:'d',finished:true},{key:'e',active:false},
+    {key:'f',...remote},{key:'g',...remote,active:true},{key:'h',catalogOnly:true}
+  ]
+  const result=miniActivity({rows:[],allRows,filtered:true})
+  assert.equal(result.count,4)
+  assert.deepEqual(result.groups.map(g=>[g.name,g.rows.map(r=>r.key)]),
+    [['开发',['a','b']],['测试',['c']],['远程 A · 开发',['g']]])
+})
+
+test('悬浮窗区分断开、加载、部分来源和确实没有活动',()=>{
+  assert.equal(miniActivity({rows:[]}).count,null)
+  assert.equal(miniActivity({failed:true,allRows:[{key:'a'}]}).count,null)
+  assert.equal(miniActivity({allRows:[]}).count,0)
+  assert.equal(miniActivity({remoteUnavailable:true,allRows:[{key:'a'}]}).label,'本机')
+})
+
+test('中转提示区分地址改写、本机接口和普通的第三方服务',()=>{
+  const rows=['override','loopback','address'].map(routeEvidence=>({route:'custom',routeEvidence}))
+  assert.deepEqual(rows.map(routeLabel),['疑似中转','本机接口','自定义渠道'])
+  assert.match(routeDescription(rows[0]),/OpenAI/)
+  assert.deepEqual(findSessions(rows,'中转',[],false),[rows[0]])
+  assert.deepEqual(findSessions(rows,'自定义',[],false),rows)
+  assert.equal(routeLabel({route:'unknown',routeEvidence:'changed'}),'历史渠道待确认')
+  assert.equal(canProbe({route:'default',probeAllowed:false}),false)
+  assert.equal(canProbe(rows[0]),false)
+  assert.equal(canProbe({route:'default'}),true)
+  assert.match(routeDescription({route:'custom',routeEvidence:'declared'}),/名称.*中转/)
+  assert.equal(routeLabel({route:'custom',routeEvidence:'regional'}),'OpenAI 区域接口')
+})
+
+test('同名模型可以按渠道检索，通知计数注明时间来源',()=>{
+  const rows=['default','custom'].map(route=>({route,model:'anything'}))
+  assert.deepEqual(findSessions(rows,'自定义 anything',[],false),[rows[1]])
+  assert.match(remoteHint({counterSource:'token_count'}),/通知/)
+})
+
+test('尚无计数的本机会话不影响已有的速度和可测数',()=>{
+  const rows=[{minute_tokens:null,rate:null},{minute_tokens:300,rate:5}]
+  assert.equal(totalRate(rows),5)
+  assert.deepEqual(speedSummary(rows),{total:5,count:1})
+})
 
 test('纪录区分回包、请求和当时选用的模型，旧纪录不猜测',()=>{
   const name='gpt-6-luna'

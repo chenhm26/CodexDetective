@@ -13,9 +13,10 @@ export function useTools(bridge,table,target) {
   const localRows=table.rows.filter(row=>!isRemote(row))
   const [view,setView] = useState(null)
   const [session,setSession] = useState(null)
-  const [pinned,setPinned] = useState(false)
-  const [compact,setCompact] = useState(false)
+  const [pinned,setPinned] = useState(()=>document.getElementById('root').dataset.pinned==='true')
+  const [compact,setCompact] = useState(()=>document.getElementById('root').dataset.compact==='true')
   const [maximized,setMaximized] = useState(false)
+  const [hidden,setHidden] = useState(false)
   const [update,setUpdate] = useState({})
   const [updateOpen,setUpdateOpen] = useState(false)
   const [phase,setPhase] = useState('idle')
@@ -34,6 +35,7 @@ export function useTools(bridge,table,target) {
   useEffect(()=>{
     if(!bridge?.addEventListener) return
     function receive({data}) {
+      if(typeof data?.windowHidden==='boolean'){setHidden(data.windowHidden);return}
       if(typeof data?.windowMaximized==='boolean'){setMaximized(data.windowMaximized);return}
       if(typeof data?.windowCompact==='boolean'){setCompact(data.windowCompact);return}
       if(data?.windowError){setFeedback({error:data.windowError});return}
@@ -134,7 +136,7 @@ export function useTools(bridge,table,target) {
     prompted.current=updateVersion
     if(!compact&&!document.querySelector('dialog[open]')) setUpdateOpen(true)
   },[updateVersion,compact])
-  return {view,open,session,setSession,rows:localRows,pinned,compact,maximized,update,phase,active,
+  return {view,open,session,setSession,rows:localRows,pinned,compact,maximized,hidden,update,phase,active,
     updateVersion,updateOpen,setUpdateOpen,
     probe,clearProbe:()=>setLastProbe(null),records,feedback,busy:view==='capture'?captureBusy:busy,send,
     quotaCheck:bridge&&table.quotaCheck,quotaError,

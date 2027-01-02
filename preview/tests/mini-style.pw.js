@@ -11,6 +11,7 @@ async page=>{
     host.postMessage=m=>{
       window.calls.push(m)
       if(m.action==='compact')window.reply({id:m.id,result:m.enabled})
+      if(m.action==='window.outline'&&m.mask)window.reply({miniOutline:m.id})
     }
     window.chrome??={}
     window.chrome.webview=host
@@ -62,6 +63,8 @@ async page=>{
   check(!contains(idle,.895,.17),'隐藏的返回按钮仍拦截桌面')
   await page.evaluate(()=>window.reply({miniHover:true}))
   const expanded=await mask()
+  check(await cloud.evaluate(el=>getComputedStyle(el.closest('.mini-stage')).backgroundColor!=='rgba(0, 0, 0, 0)'),
+    'Windows 在全透明区域会把鼠标传给下层窗口')
   for(let i=0;i<=20;i++){
     const t=i/20
     check(contains(expanded,.55+.345*t,.55-.38*t),'从主读数移到返回按钮时断开 '+i)
@@ -69,6 +72,8 @@ async page=>{
   }
   await page.evaluate(()=>window.reply({miniHover:false}))
   await page.waitForTimeout(50)
+  check(await cloud.locator('.cloud-tools button').evaluateAll(nodes=>nodes.every(b=>getComputedStyle(b).pointerEvents!=='none')),
+    '短暂移出时提前禁用了按钮')
   check(await mask()===expanded,'淡出中裁掉了按键')
   await page.waitForTimeout(250)
   check(await mask()===idle,'淡出后没有恢复原轮廓')

@@ -25,16 +25,16 @@
 }
 /* Keep resize targets inside the native region, on the rim or the mascot. */
 .mini[data-lens]+.window-resize {
-  display:block; margin:auto; width:min(100vw,84.74576dvh); height:min(118vw,100dvh);
+  display:block; margin:auto; width:min(100cqw,84.74576cqh); height:min(118cqw,100cqh);
 }
 .mini[data-cloud]+.window-resize {
-  display:block; margin:auto; width:min(100vw,150dvh); height:min(66.66667vw,100dvh);
+  display:block; margin:auto; width:min(100cqw,150cqh); height:min(66.66667cqw,100cqh);
 }
 .mini[data-instrument]+.window-resize {
-  display:block; margin:auto; width:min(100vw,100dvh * 280 / 116); height:min(100vw * 116 / 280,100dvh);
+  display:block; margin:auto; width:min(100cqw,100cqh * 280 / 116); height:min(100cqw * 116 / 280,100cqh);
 }
 .mini[data-instrument=dial]+.window-resize {
-  width:min(100vw,100dvh * 224 / 212); height:min(100vw * 212 / 224,100dvh);
+  width:min(100cqw,100cqh * 224 / 212); height:min(100cqw * 212 / 224,100cqh);
 }
 .mini:is([data-lens],[data-cloud],[data-instrument])+.window-resize > span {
   position:absolute; width:10px; height:10px; transform:translate(-50%,-50%);
@@ -43,7 +43,8 @@
 .mini[data-lens]+.window-resize [data-edge=n]  { left:52%; top:25%; }
 .mini[data-lens]+.window-resize [data-edge=ne] { left:68%; top:28%; }
 .mini[data-lens]+.window-resize [data-edge=w]  { left:14%; top:57%; }
-.mini[data-lens]+.window-resize [data-edge=e]  { left:88%; top:57%; }
+/* The gap between the two circles is only 7 px on the smallest lens. */
+.mini[data-lens]+.window-resize [data-edge=e]  { left:88%; top:56.8%; height:min(10px,3%); }
 .mini[data-lens]+.window-resize [data-edge=sw] { left:32%; top:83%; }
 .mini[data-lens]+.window-resize [data-edge=s]  { left:51%; top:88%; }
 .mini[data-lens]+.window-resize [data-edge=se] { left:77%; top:80%; }
@@ -87,23 +88,11 @@
   -webkit-app-region:no-drag;
   app-region:no-drag;
 }
-#root[data-frame] header { padding-right:0; }
-.window-controls {
-  display:flex; flex:none; align-items:stretch; align-self:stretch;
-  color:var(--text); position:relative;
-}
 .window-controls::before {
-  position:absolute; content:""; left:-1px; top:50%; height:16px;
-  transform:translateY(-50%); background:var(--line); width:1px;
+  content:""; width:1px; height:18px; background:var(--rule);
 }
-#root .window-controls button {
-  display:grid; place-items:center; height:100%; min-height:0; width:42px;
-  border-radius:0; padding:0;
-}
-#root .window-controls button:hover { background:var(--hover); color:var(--ink); }
 #root .window-controls button:last-child:hover { background:#c42b39; color:#fff; }
-#root .window-controls svg { width:16px; height:16px; stroke-width:1.75; }
-#root .window-controls button:nth-child(2) svg { width:13px; height:13px; }
+.window-controls button:nth-child(2) svg { width:17px; height:17px; }
 #root[data-frame] .mini-bar { gap:4px; padding-right:1px; }
 .mini-grip { align-self:stretch; display:grid; place-items:center; min-width:23px; flex:1; color:var(--muted); }
 .mini-grip svg { width:19px; height:18px; }
@@ -111,26 +100,6 @@
 #root[data-frame] .mini-tasks .mini-bar { gap:6px; }
 #root[data-frame] .mini-all { margin-left:auto; }
 #root[data-frame] .mini-project .task-name { color:var(--text); font-weight:500; }
-@media(max-width:1200px) {
-  #root[data-frame] header { gap:4px; }
-  #root[data-frame] header .desktop-tools span { display:none; }
-  #root[data-frame] .connection { padding-right:12px; }
-  #root header .window-controls button { width:36px; }
-}
-@media(max-width:820px) {
-  #root[data-frame] header { gap:2px; }
-  #root[data-frame] header .connection { font-size:12px; padding-right:8px; gap:6px; }
-  #root header .window-controls button { width:32px; }
-}
-@media(max-width:740px) {
-  #root[data-frame] header { padding-left:10px; }
-}
-@media(max-width:520px) {
-  #root[data-frame] header .connection { font-size:0; padding:0; gap:0; }
-  #root[data-frame] header .capture-entry span { display:none; }
-  #root[data-frame] header .capture-entry svg { display:block; }
-  #root header .window-controls button { width:28px; }
-}
 @media(max-width:340px) {
   #root[data-frame] .mini-bar { gap:2px; font-size:12px; }
   #root[data-frame] .mini-switch svg,#root[data-frame] .mini-all svg { display:none; }

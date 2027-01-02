@@ -12,7 +12,7 @@ function DatedText({text}) {
 }
 
 export function ResetTimeline({feed,report,live,now,stale}) {
-  const data=live?feed:exampleResets(report.at)
+  const data=live?feed:report&&exampleResets(report.at)
   if(!data) return null
   const info=resetSummary(data,report?.plan,stamp)
   const week=report?.windows.find(w=>w.minutes===10080 && !w.expired && w.reset>now)

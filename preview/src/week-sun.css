@@ -58,7 +58,7 @@
 /* Keep the header's existing controls in place even when there is no spare title space. */
 @container week-slot (width < 210px) {
   .week-slot .week-sun {
-    position:fixed; inset:62px auto auto 50%; transform:translateX(-50%); z-index:12;
+    position:fixed; inset:var(--week-notice-top,62px) auto auto 50%; transform:translateX(-50%); z-index:12;
     background:var(--surface); border-radius:15px; padding:5px 15px; box-shadow:0 3px 18px #281e4a30;
     font-size:14px;
   }
@@ -94,13 +94,13 @@ main.mini>.week-sun .week-art { width:45px; }
 
 /* Stay inside the lens. No new painted pixels outside the desktop mask. */
 .lens-art[data-week] .lens-meter { --beam:#ffe090; --glow:#ffae52; }
-.lens-art[data-week="sun"] .lens-info { visibility:hidden; }
+.lens-art[data-week="sun"] .lens-info { top:67%; }
 .lens-art .week-sun { position:absolute; inset:0; color:#ffe69b; font-size:5.75cqw; }
 .lens-art .week-art,.lens-art .week-title {
   position:absolute; left:51%; translate:-50% -50%;
 }
-.lens-art .week-art { width:21.5%; top:36.8%; }
-.lens-art .week-title { top:72.5%; }
-.lens-art[data-week="notice"] .week-title { top:39%; }
+.lens-art .week-art { width:19%; top:35%; }
+.lens-art .week-title { top:74%; }
+.lens-art[data-week="notice"] .week-title { top:37%; }
 .lens-art[data-week="notice"] .week-art,.lens-art[data-week][data-record] .week-art { display:none; }
 .lens-art[data-week="notice"] .lens-record { visibility:hidden; }

@@ -68,6 +68,8 @@ export function useAlerts(data,bridge,previewPrefs) {
         setPrefs(old=>({...old,disabled:setEnabled(old.disabled,'account',data.watchAccount)}))
       if(data?.activityRestore!==undefined)
         setPrefs(old=>({...old,shareActivity:data.activityRestore??undefined}))
+      if(['auto','light','dark'].includes(data?.appearanceRestore))
+        setPrefs(old=>({...old,appearance:data.appearanceRestore}))
       if(data?.monitorError) setError(data.monitorError)
     }
     bridge.addEventListener('message',receive)
@@ -163,7 +165,10 @@ export function useAlerts(data,bridge,previewPrefs) {
       if(bridge) bridge.postMessage({id:1,action:'preferences',value})
       else if(!previewPrefs) localStorage.setItem(storageKey,JSON.stringify(value))
     } catch {
-      if(patch.disabled){
+      if(patch.appearance){
+        setPrefs(prefs)
+        setError('无法连接桌面窗口，外观未更改。')
+      }else if(patch.disabled){
         setPrefs(prefs)
         setError('无法连接桌面窗口，提醒设置未更改。')
       }else if(patch.shareActivity!==undefined){
@@ -468,10 +473,7 @@ export function AlertPanel({center,jump,failed,appearance,setAppearance}) {
   return <Dialog title="提醒与偏好" actions={tabs} variant="alert-panel" close={()=>setOpen(false)}>
     {error&&<p role="alert">{error}</p>}
     {!settings?<AlertLog {...{center,jump,failed,filters,setFilters}}/>:<div className="alert-options">
-      <Appearance value={appearance} setValue={next=>{
-        setAppearance(next)
-        if(center.platform) updatePrefs({appearance:next})
-      }}/>
+      <Appearance value={appearance} setValue={setAppearance}/>
       {(desktop||document.getElementById('root').dataset.live!=='1')&&<MiniSettings {...{prefs,updatePrefs,desktop}}/>}
       {desktop&&!center.platform&&<div className="limits close-setting">
         <label>关闭主窗口时

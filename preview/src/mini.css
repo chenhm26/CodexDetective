@@ -69,6 +69,9 @@ main.mini {
   #root [data-mini-tools]:not([data-instrument]) button:is(.restore,.mini-style,.mini-close) {
     transition:opacity 120ms ease-in 75ms;
   }
+  #root[data-frame] [data-mini-tools=idle]:not([data-instrument]) button:is(.restore,.mini-style,.mini-close) {
+    transition-delay:0ms;
+  }
   #root [data-mini-tools=shown]:not([data-instrument]) button:is(.restore,.mini-style,.mini-close) {
     transition:opacity 155ms cubic-bezier(.2,.75,.3,1) var(--tool-lag,0ms);
   }
@@ -87,6 +90,11 @@ main.mini {
 .mini-scope-toggle { min-width:0; font-weight:600; color:var(--ink); }
 .mini-scope-toggle svg:first-child { color:var(--accent); }
 .mini-scope-toggle svg:last-child { width:13px; color:var(--muted); }
+.mini-bar[data-overview] .mini-scope-toggle { margin-right:auto; white-space:nowrap; }
+.mini-bar[data-overview] .mini-scope-toggle svg { color:var(--accent); width:16px; }
+.mini-bar[data-overview] .peak-button { color:var(--accent); padding-inline:5px; }
+.mini-bar[data-overview] .peak-button span { display:none; }
+.mini-bar[data-overview]~.mini-bottom progress,.mini-bottom:has(.mini-update) progress { display:none; }
 .mini button.mini-switch { margin-left:auto; flex:none; gap:4px; color:var(--accent); font-weight:550; }
 .mini .restore { width:30px; flex:none; justify-content:center; }
 .mini-bar :is(.restore,.mini-style,.mini-close) {
@@ -143,6 +151,8 @@ main.mini {
   letter-spacing:-.04em; line-height:1.12; font-weight:650; color:var(--ink);
 }
 .mini-number[data-wide] { font-size:clamp(23px,min(9.5cqw,22cqh),42px); }
+.mini button.mini-number { padding:0; align-items:baseline; gap:0; }
+.mini button.mini-number:hover { background:transparent; color:var(--accent); }
 .mini-number:has(.spoken-speed) { margin-block:-.16em; }
 .mini-number small { font-size:14px; margin-left:8px; letter-spacing:0; color:var(--muted); font-weight:500; }
 .mini-scope { margin-top:6px; font-size:12px; gap:9px; color:var(--muted); white-space:nowrap; }
@@ -166,12 +176,17 @@ main.mini {
 .mini-bottom { border-top:1px solid var(--line); background:var(--paper); padding:0 var(--pad) 0 calc(var(--pad) - 7px); color:var(--text); }
 .mini-bottom:not([data-notice]) { padding-right:max(4px,var(--pad) - 10px); white-space:nowrap; }
 .mini-bottom:not([data-notice]) .mini-bell { min-width:0; margin-right:auto; }
-.mini-summary { overflow:hidden; text-overflow:ellipsis; }
+.mini-bottom:not([data-notice]):has(.mini-active) .mini-bell { flex:none; margin-right:0; }
+.mini-bottom .mini-active { flex:none; margin-right:auto; padding:4px 3px; color:var(--text); }
+.mini-bottom .mini-active b,.mini-units b { color:var(--accent); }
+.mini-bottom:has(.mini-active) .mini-quota:not([data-low]) b { color:var(--accent); }
+.mini-units { display:grid; justify-items:center; margin-left:6px; letter-spacing:0; align-self:center; }
+.mini[data-small] .mini-units small { margin-left:0; }
+.mini .mini-units button.mini-active { padding:1px; font-size:11px; color:var(--text); }
 .mini button.mini-pin { flex:none; color:var(--muted); }
 .mini-pin[aria-pressed=true] svg { color:var(--accent); fill:currentColor; }
 .mini-bell[data-kind] { color:var(--warning); font-weight:600; }
 .mini-bell:is([data-kind=done],[data-kind=restored]) { color:var(--accent); }
-.mini-bell>svg:last-child { width:14px; margin-left:-4px; }
 .mini button.mini-update { flex:none; color:var(--accent); gap:4px; font-weight:550; }
 .mini-bottom[data-notice] { gap:3px; padding-inline:5px; background:var(--warning-bg); border-color:var(--warning-bg); }
 .mini-bottom:is([data-notice=done],[data-notice=restored]) { background:var(--success-bg); border-color:var(--success-bg); }

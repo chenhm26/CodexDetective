@@ -8,7 +8,42 @@ const visible = row => isRemote(row)||(!row.device&&!row.catalogOnly)
 const measurable = row => isRemote(row)?Number.isSafeInteger(row.minute_tokens)&&row.minute_tokens>=0:
   Number.isFinite(row.minute_tokens)||Number.isFinite(row.rate)
 export const pickRows = (rows, range) => rows.filter(s=>visible(s)&&(range!=='active'||!s.finished))
+export function miniActivity({allRows,failed,remoteUnavailable}) {
+  const groups=new Map()
+  const ready=!failed&&Array.isArray(allRows)
+  let count=0
+  if(ready) for(const row of pickRows(allRows,'active')){
+    if(row.active===false || row.unavailable || row.outcome==='complete'||row.outcome==='aborted') continue
+    if(isRemote(row)&&row.finished==null&&!row.active&&!measurable(row)) continue
+    const name=[isRemote(row)&&row.device,row.project].filter(Boolean).join(' · ')||'本机'
+    if(!groups.has(name)) groups.set(name,{name,rows:[]})
+    groups.get(name).rows.push(row)
+    count++
+  }
+  return {count:ready?count:null,groups:[...groups.values()],label:ready&&remoteUnavailable?'本机':'活动',
+    empty:failed?'已断开，等待重连':!ready?'正在读取活动会话…':remoteUnavailable?'本机暂无活动会话':'暂无活动会话'}
+}
 export const sessionLabel = s => isRemote(s)?s.device+' · '+s.name:s?.name
+const routeHints={
+  override:['疑似中转','配置将 OpenAI 请求发往其他地址，可能经过中转。'],
+  declared:['疑似中转','配置中的提供方名称标明中转，接口也指向其他地址。实际路径无法核实。'],
+  regional:['OpenAI 区域接口','配置指向 OpenAI 的区域 API 地址，用量单独统计。'],
+  loopback:['本机接口','接口指向本机，可能是本地模型或代理。'],
+  local:['本地提供方','会话选择了本地模型提供方。'],
+  address:['自定义渠道','配置为该提供方指定了其他地址，可能是直连或中转。'],
+  configured:['自定义渠道','会话未记录提供方，按当时可用的用户配置推断。'],
+  changed:['历史渠道待确认','配置晚于会话创建时间，无法据此判断过去的线路。'],
+  environment:['渠道待确认','检测到环境变量指定了地址，无法确认 Codex 是否沿用。'],
+  saved:['曾用自定义渠道','之前已按自定义渠道记录，保留原归类。'],
+  invalid:['渠道待确认','无法读取或识别用户配置。'],
+  explicit:['OpenAI 地址','配置显式指定了 OpenAI 地址。']
+}
+export const routeLabel = s => routeHints[s?.routeEvidence]?.[0] ??
+  (s?.route==='custom'?'自定义渠道':s?.route==='default'?'OpenAI 提供方':'渠道未记录')
+export const routeDescription = s => routeHints[s?.routeEvidence]?.[1] ??
+  (s?.route==='custom'?'会话记录了其他提供方，无法确认是否经过中转。':
+    s?.route==='default'?'会话标为 OpenAI，实际转发路径无法核实。':'会话未记录提供方。')
+export const canProbe = s => s?.route==='default'&&s.probeAllowed!==false
 
 export function peakModelText(model,compact=false) {
   if(!model)return '未记录模型'
@@ -81,9 +116,9 @@ export function remoteTime(row) {
 }
 
 export function remoteHint(row,helpLabel) {
-  if (!isRemote(row)) return ''
-  const source = sshStates[row.sshState] || sshStates.local
   const timing = row.counterSource==='token_count'?'按用量通知的记录时间计速，通知可能晚于实际输出。':'按近 60 秒实测输出计速。'
+  if (!isRemote(row)) return row.counterSource==='token_count'?timing:''
+  const source = sshStates[row.sshState] || sshStates.local
   if(row.minute_tokens!=null) return source+' · '+timing
   const reason=helpLabel||(row.sshState==='local'?'未匹配可用的 SSH 采集连接，仅读本机记录':source)
   return reason+' · 近 60 秒暂无输出计数，未计入合计。'+remoteTime(row)
@@ -95,7 +130,7 @@ export function speedSummary(rows, range) {
 }
 
 export function totalRate(rows) {
-  rows = rows.filter(s=>visible(s)&&(!isRemote(s)||measurable(s)))
+  rows = rows.filter(s=>visible(s)&&measurable(s))
   if (!rows.length) return null
   // Keep a lone session identical to its row even on a Python/JS rounding tie.
   if (rows.length===1 && Number.isFinite(rows[0].rate)) return rows[0].rate
@@ -164,7 +199,8 @@ export function findSessions(rows,query,pins,onlyPins,device='') {
     if(device==='local'&&remote || device==='remote'&&!remote) return false
     if(device&&device!=='local'&&device!=='remote'&&(!remote||s.device!==device)) return false
     const state=s.finished||s.activity||remote&&!measurable(s)?labelState(s,s.at):''
-    return matches(s.name,s.project,s.device,remote?'远程':'本机',s.model,s.requested,s.reported,state)
+    return matches(s.name,s.project,s.device,remote?'远程':'本机',s.model,s.requested,s.reported,
+      routeLabel(s),s.route==='custom'?'自定义渠道':'',state)
   })
   if(!favorites.size||onlyPins) return visible
   return visible.sort((a,b)=>Number(favorites.has(b.key))-Number(favorites.has(a.key)))

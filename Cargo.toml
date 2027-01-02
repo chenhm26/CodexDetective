@@ -1,0 +1,96 @@
+[package]
+name = "codex-detective"
+version = "0.3.1"
+default-run = "codex-detective"
+edition = "2024"
+rust-version = "1.92"
+publish = false
+license = "MIT"
+
+[lib]
+path = "desktop/src/lib.rs"
+
+[[bin]]
+name = "codex-detective"
+path = "desktop/src/main.rs"
+required-features = ["desktop"]
+
+[[bin]]
+name = "codex-capture"
+path = "desktop/src/capture.rs"
+
+[[bin]]
+name = "codex-relaunch"
+path = "desktop/src/relaunch.rs"
+
+[[example]]
+name = "replay"
+path = "desktop/tests/replay.rs"
+
+[[test]]
+name = "hooks"
+path = "desktop/tests/hooks.rs"
+required-features = ["desktop"]
+
+[features]
+default = ["desktop"]
+desktop = ["dep:wry", "dep:tao", "dep:rfd", "dep:png", "dep:tray-icon", "dep:gtk", "dep:webkit2gtk", "dep:objc2",
+ "dep:block2", "dep:objc2-app-kit", "dep:objc2-foundation", "dep:objc2-user-notifications"]
+
+[dependencies]
+aes-gcm = "0.10"
+anyhow = "1"
+base64 = "0.22"
+chrono = "0.4"
+csv = "1"
+flate2 = "1"
+getrandom = { version = "0.4", features = ["std"] }
+hkdf = "0.12"
+hmac = "0.12"
+regex = "1"
+rusqlite = { version = "0.37", features = ["bundled", "functions", "hooks", "modern_sqlite"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+sha2 = "0.10"
+tempfile = "3"
+toml = "0.9"
+toml_edit = { version = "0.25", default-features = false, features = ["parse"] }
+ureq = { version = "3", default-features = false, features = ["rustls"] }
+url = "2"
+zstd = "0.13"
+png = { version = "0.18", optional = true }
+rfd = { version = "0.18", default-features = false, features = ["gtk3"], optional = true }
+tao = { version = "0.38", optional = true }
+wry = { version = "0.58", optional = true }
+
+[target.'cfg(unix)'.dependencies]
+fernet = { version = "0.2.2", default-features = false, features = ["rustcrypto"] }
+libc = "0.2"
+
+[target.'cfg(target_os="linux")'.dependencies]
+gtk = { version = "0.19", optional = true }
+webkit2gtk = { version = "3.1", features = ["v2_20"], optional = true }
+
+[target.'cfg(target_os="macos")'.dependencies]
+objc2 = { version = "0.6", optional = true }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication", "NSMenu", "NSMenuItem"], optional = true }
+block2 = { version = "0.6", optional = true }
+objc2-foundation = { version = "0.3", optional = true }
+objc2-user-notifications = { version = "0.3", optional = true }
+
+[target.'cfg(windows)'.dependencies]
+icu_casemap = "2.4"
+zip = { version = "9.10", default-features = false, features = ["deflate-flate2"] }
+tray-icon = { version = "0.29", default-features = false, optional = true }
+windows-sys = { version = "0.61", features = [
+ "Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem",
+ "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_Graphics_Gdi",
+ "Win32_NetworkManagement_NetManagement", "Win32_System_Threading", "Win32_System_WindowsProgramming",
+ "Win32_UI_Input_KeyboardAndMouse", "Win32_System_LibraryLoader", "Win32_System_SystemInformation",
+ "Win32_System_Registry", "Win32_System_Diagnostics_ToolHelp", "Win32_System_EventLog",
+ "Win32_Security_Cryptography"
+] }
+
+[profile.release]
+strip = true
+lto = "thin"

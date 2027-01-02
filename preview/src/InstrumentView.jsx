@@ -1,7 +1,7 @@
-import { useLayoutEffect, useRef, useState } from 'react'
+import { useLayoutEffect, useRef } from 'react'
 import { ArrowLeft, Bell, BellOff, CircleAlert, CircleArrowDown, X } from 'lucide-react'
 import { useAlertBanner } from './Alerts.jsx'
-import { useMiniOutline } from './MiniStyles.jsx'
+import { ActivityCount } from './MiniActivity.jsx'
 import { SpeedDigits } from './MotionUI.jsx'
 import { WeekSun } from './WeekSun.jsx'
 import { freshMeter, miniNotice, quotaLow } from './alerts.mjs'
@@ -35,7 +35,9 @@ function instrumentOutlines(root,dial){
       ctx.arc(cx,cy,box.width*.54,-Math.PI/3,Math.PI/3)
       ctx.fill()
     }else{
-      ctx.fillRect(.17*box.width,box.height*.5,.66*box.width,box.height*.44)
+      ctx.beginPath()
+      ctx.roundRect(x,y,face.width,face.height*1.95,face.height/2)
+      ctx.fill()
     }
   })
 }
@@ -57,19 +59,18 @@ function QuotaTicks({value}){
 }
 
 export function InstrumentView({table,center,controls,restore,busy,rate,paused,source,detail,
-  switcher,bell,updateVersion,styleButton,includeTools,frame,pin,showTasks,open}){
+  switcher,bell,updateVersion,styleButton,onOutlines,pin,showTasks,open}){
   const {prefs,weekReset,count,error,muted}=center
   const dial=prefs.miniSize==='dial'
   const root=useRef(null)
-  const [outlines,setOutlines]=useState(null)
   const {items,dismiss,bindings}=useAlertBanner(center,bell)
   const notice=miniNotice(items,table.failed)
   const message=!!(notice||weekReset||updateVersion)
   useLayoutEffect(()=>{
-    if(!frame)return
-    setOutlines(instrumentOutlines(root.current,dial))
-  },[frame,dial,message])
-  useMiniOutline(frame,includeTools,outlines)
+    if(!onOutlines)return
+    onOutlines(instrumentOutlines(root.current,dial))
+    return ()=>onOutlines(null)
+  },[onOutlines,dial,message])
 
   const meter=table.failed?null:table.meter
   const remaining=Number.isFinite(meter?.used)?Number((100-meter.used).toFixed(1)):null
@@ -85,7 +86,7 @@ export function InstrumentView({table,center,controls,restore,busy,rate,paused,s
   const Signal=error?CircleAlert:muted?BellOff:Bell
   const alerts=error?'查看错误':count?'查看 '+count+' 条提醒':'查看提醒与设置'
   return <section className="instrument-window" ref={root} aria-label={dial?'圆形仪表':'状态条'}>
-    <div className="instrument-face" title={hint}>
+    <div className="instrument-face">
       {dial?<QuotaTicks value={fresh?remaining:null}/>:<SpeedBars rate={rate}/>}
       <button ref={switcher} type="button" className="instrument-speed" aria-label="换任务"
         title={hint+' · 换任务'} aria-description={hint} onClick={showTasks}>
@@ -94,10 +95,13 @@ export function InstrumentView({table,center,controls,restore,busy,rate,paused,s
         </span>
         <small>tok/s</small>
       </button>
-      <span className="instrument-quota" title={quotaHint} data-low={low||undefined}
-        data-long={label.length+quota.length>6||undefined} data-stale={!fresh||undefined}>
-        <span>{label}</span>{quota&&<b>{quota}</b>}
-      </span>
+      <div className="instrument-facts">
+        <ActivityCount/>
+        <span className="instrument-quota" title={quotaHint} data-low={low||undefined}
+          data-long={label.length+quota.length>6||undefined} data-stale={!fresh||undefined}>
+          <span>{label}</span>{quota&&<b>{quota}</b>}
+        </span>
+      </div>
       {!!count&&<span className="instrument-unread" aria-hidden="true"/>}
     </div>
     {message&&<div className="instrument-message">

@@ -9,7 +9,7 @@ import { ExportReport } from './Insights.jsx'
 import { Fee } from './Fee.jsx'
 import { clock, count } from './sessions.mjs'
 import { dayLabel, historyParams } from './history.mjs'
-import { currentEdition, formatUSD } from './quota.mjs'
+import { currentEdition, formatUSD, quotaReport } from './quota.mjs'
 import { lastDay, monthDays, quotaCheckText, tokenLabel } from './subscription.mjs'
 
 const sections=[['months','月度用量'],['weeks','周额度周期'],['quota','模型换算']]
@@ -138,7 +138,7 @@ export function Subscription({live,tools,billingDay,setBillingDay,onState,back,r
   useEffect(()=>{
     if(opened.current||!live||!tools.quotaCheck||tools.busy||tools.disconnected)return
     opened.current=true
-    if(tools.quotaCheck.state!=='checking')tools.send('quota.refresh')
+    if(tools.quotaCheck.automatic!==false&&tools.quotaCheck.state!=='checking')tools.send('quota.refresh')
   },[live,tools])
   const [view,setView]=useState('months')
   const [rateMode,setRateMode]=useState('current')
@@ -155,7 +155,7 @@ export function Subscription({live,tools,billingDay,setBillingDay,onState,back,r
   const {data,previous,failed,query}=useHistory(live,params,onState,!!pager.snapshot,tools.quotaCheck?.checked)
   const pending=!!params&&!failed&&!data
   const ready=data?.ready
-  const report=projection?data?.quota?.report:data?.report
+  const report=quotaReport(projection?data?.quota?.report:data?.report)
   const now=live?Date.now()/1000:report?.at
   const timeline=ready&&(!live||resets)&&<>
     <DeviceSummary sync={resets?.deviceSync}/>
@@ -188,9 +188,12 @@ export function Subscription({live,tools,billingDay,setBillingDay,onState,back,r
     {data?.refreshing&&<div className="catchup" role="status">正在补读历史 {data.progress.join(' / ')}</div>}
     <div className="scroll" aria-busy={pending} key={query}>
       {live&&tools.quotaCheck&&<QuotaRefresh tools={tools}/>}
+      {(projection?data?.quota:data)?.customProviders&&<p className="quota-hint">
+        {projection?'模型换算和套餐预测已排除自定义渠道。可在统计分析中查看这些批次。':
+          '用量统计包括自定义渠道。套餐余量只反映 Codex 账号，不含中转站余额。'}</p>}
       {!params?<div className="empty">请选择有效的起止日期</div>:!ready?
         <div className="empty">{failed?'暂时无法读取订阅数据':'正在读取用量…'}</div>:
-        projection?<QuotaView {...{data,live,failed,now,prefs,rateMode,setRateMode}}>{timeline}</QuotaView>:
+        projection?<QuotaView {...{data,report,live,failed,now,prefs,rateMode,setRateMode}}>{timeline}</QuotaView>:
         <section className="quota-view">
           <Meters {...{report,live,now,prefs}} stale={failed||live&&now-report?.at>900}/>
           {timeline}

@@ -68,6 +68,20 @@ async page=>{
   await button('重新检查').click()
   expect(!await panel.getByText(/目录已变化/).count(),'刷新未清除目录错误')
   await panel.getByText('监控磁盘增长',{exact:true}).click()
+  // A cached status may appear before the first config.inspect finishes.
+  await page.evaluate(()=>{
+    window.answer({healthStatus:{config:structuredClone(window.profile)}})
+    const watch=new MutationObserver(()=>{
+      const action=document.querySelector('#details-config .rule-result button')
+      if(!action)return
+      window.initialBackupDisabled=action.disabled
+      watch.disconnect()
+    })
+    watch.observe(document.body,{childList:true,subtree:true})
+  })
+  await button('配置文件').click()
+  await button('停止备份').waitFor()
+  expect(await page.evaluate(()=>window.initialBackupDisabled),'检查完成前不应允许切换本机备份')
   for(const colorScheme of ['light','dark']){
     await page.emulateMedia({colorScheme})
     for(const width of [1366,780,390,320]){

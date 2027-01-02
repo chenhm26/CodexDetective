@@ -1,4 +1,44 @@
+let sequence=0
+
+export function readNative(host,path,signal,base) {
+  return requestNative(host,{action:'local.read',path,base:base??null},signal,8000)
+}
+
+export function saveReport(host,file,format,signal) {
+  const bytes=typeof file==='string'?new TextEncoder().encode(file):file
+  if(!['csv','xlsx'].includes(format)||bytes.length>6*1024*1024) throw new Error('无法导出此报表')
+  let text=''
+  for(let i=0;i<bytes.length;i+=16384) text+=String.fromCharCode(...bytes.subarray(i,i+16384))
+  return requestNative(host,{action:'report.save',format,encoded:btoa(text)},signal,300000)
+}
+
+function requestNative(host,fields,signal,wait) {
+  return new Promise((resolve,reject)=>{
+    if(signal.aborted) return reject(signal.reason)
+    const id=++sequence
+    const timeout=setTimeout(()=>finish(reject,new Error('操作超时')),wait)
+    function finish(done,value) {
+      clearTimeout(timeout)
+      signal.removeEventListener('abort',cancel)
+      host.removeEventListener('codex-data',receive)
+      done(value)
+    }
+    function cancel() {finish(reject,signal.reason)}
+    function receive({data}) {
+      if(data?.id!==id) return
+      if(data.error) finish(reject,new Error(data.error))
+      else finish(resolve,data.result)
+    }
+    host.addEventListener('codex-data',receive)
+    signal.addEventListener('abort',cancel,{once:true})
+    try {host.detectiveHost.postMessage({id,...fields})}
+    catch(error) {finish(reject,error)}
+  })
+}
+
 export async function readLocal(path, signal, base) {
+  if(typeof document!=='undefined'&&document.getElementById('root')?.dataset.runtime==='rust')
+    return readNative(window,path,signal,base)
   const headers={'X-Codex-Monitor':'1'}
   if(base){
     headers['X-Monitor-Base']=base

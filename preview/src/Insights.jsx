@@ -3,12 +3,14 @@ import { Download, ScanSearch, TrendingDown } from 'lucide-react'
 import { count, formatSpeed } from './sessions.mjs'
 import { dayPrice, reportFile } from './insights.mjs'
 import { Fee } from './Fee.jsx'
-import { readLocal } from './local.mjs'
+import { readLocal, saveReport } from './local.mjs'
 import { demoHistory } from './history.mjs'
 import { demoPeriods } from './subscription.mjs'
 
-function download(data,format) {
+function download(data,format,signal) {
   const file=reportFile(data,format)
+  if(document.getElementById('root')?.dataset.runtime==='rust')
+    return saveReport(window,file,format,signal)
   const type=format==='csv'?'text/csv;charset=utf-8':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
   const url=URL.createObjectURL(new Blob([file],{type}))
   const link=document.createElement('a')
@@ -38,7 +40,7 @@ export function ExportReport({data,live,period}) {
       const full=live?await readLocal('/history?'+new URLSearchParams(params),controller.signal):
         period?demoPeriods(params):demoHistory(params)
       if(!(period?full.items?.length:full.analysis?.days?.length)) throw new Error('所选时段暂无可导出的数据')
-      if(!controller.signal.aborted) download({...full,period},format)
+      if(!controller.signal.aborted) await download({...full,period},format,controller.signal)
     } catch(error) {
       if(!controller.signal.aborted) {
         console.error(error)
@@ -82,14 +84,14 @@ export function Insights({data,daily}) {
     <section className={'diagnosis'+(alerts.length?' flagged':'')} aria-label="今日速度复查">
       {alerts.length?<TrendingDown/>:<ScanSearch/>}
       <div><b>今日速度复查</b>
-        {alerts.map((a,i)=><p key={i}>{a.model} · {a.effort} · {a.length} tokens
+        {alerts.map((a,i)=><p key={i}>{a.custom&&'自定义渠道 · '}{a.model} · {a.effort} · {a.length} tokens
           近期两组中位数为 {a.previous} 和 {a.recent} tok/s，历史中位数为 {a.baseline} tok/s。</p>)}
         {!alerts.length&&<span>{data.compared?.length?'已比较 '+data.compared.length+' 组，未见持续降速':'样本不足，暂时无法比较'}</span>}
-        {!alerts.length&&data.compared?.slice(0,2).map((a,i)=><p key={i}>{a.model} · {a.effort} · {a.length} tokens
+        {!alerts.length&&data.compared?.slice(0,2).map((a,i)=><p key={i}>{a.custom&&'自定义渠道 · '}{a.model} · {a.effort} · {a.length} tokens
           最近两组中位数 {a.previous}、{a.recent} tok/s，历史 {a.baseline} tok/s。</p>)}
         <details><summary>如何判断降速</summary>
           今日复查仅使用本机记录，切换统计时段不影响结果。
-          按请求模型、推理档位和输出长度分组。过去 14 个完整自然日需至少 30 批且跨 3 天。
+          按已知提供方、请求模型、推理档位和输出长度分组。过去 14 个完整自然日需至少 30 批且跨 3 天。
           今天最近两组各 10 批的中位速度均低于历史中位数的 70% 才提醒。缺少档位或样本时跳过。
           工具等待也可能影响速度，降速无法证明更换了模型。
         </details>

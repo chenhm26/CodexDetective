@@ -11,7 +11,10 @@ async page=>{
     window.chrome??={}
     window.chrome.webview=host
     host.postMessage=m=>{
-      if(m.action==='window.outline')window.outlines.push(m.mask)
+      if(m.action==='window.outline'){
+        window.outlines.push(m.mask)
+        if(m.mask)window.reply({miniOutline:m.id})
+      }
       if(m.action==='preferences')window.saved=m.value
       if(m.action==='compact')window.reply({id:m.id,result:m.enabled})
     }

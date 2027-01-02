@@ -46,6 +46,14 @@ jobs:
               $env:DMG_SHA256 -notmatch '\A[0-9a-f]{64}\z' -or
               $env:DEB_SHA256 -notmatch '\A[0-9a-f]{64}\z') { throw 'Invalid tag or digest' }
           $base = "CodexDetective-$($env:TAG.Substring(1))"
+          $expected = @('SHA256SUMS.txt', 'CodexDetective-Setup-x64.exe', 'CodexDetective-Windows-x64.zip',
+            "$base-macOS-arm64.dmg", "$base-macOS-arm64.dmg.sha256",
+            "$base-Linux-amd64.deb", "$base-Linux-amd64.deb.sha256")
+          $release = gh release view $env:TAG --repo $env:GITHUB_REPOSITORY --json tagName,assets | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $release.tagName -cne $env:TAG -or $release.assets.Count -ne 7 -or
+              (Compare-Object -CaseSensitive $expected @($release.assets.name))) {
+            throw 'Expected exactly four packages and three checksum files for this tag'
+          }
           gh release download $env:TAG --repo $env:GITHUB_REPOSITORY `
             --pattern SHA256SUMS.txt --pattern CodexDetective-Setup-x64.exe --pattern CodexDetective-Windows-x64.zip `
             --pattern "$base-macOS-arm64.dmg" --pattern "$base-macOS-arm64.dmg.sha256" `
@@ -58,9 +66,10 @@ jobs:
             throw 'Checksum file differs from the local build'
           }
           $lines = Get-Content -LiteralPath SHA256SUMS.txt
+          if ($lines.Count -ne 2) { throw 'Expected exactly two Windows checksums' }
           foreach ($name in 'CodexDetective-Setup-x64.exe', 'CodexDetective-Windows-x64.zip') {
             $digest = (Get-FileHash -LiteralPath $name).Hash
-            if ("$digest  $name" -notin $lines) { throw "Checksum mismatch for $name" }
+            if ("$($digest.ToLowerInvariant())  $name" -cnotin $lines) { throw "Checksum mismatch for $name" }
           }
           function Assert-ReleasePackage([string]$name, [string]$expected) {
             $digest = (Get-FileHash -LiteralPath $name).Hash
@@ -85,6 +94,13 @@ jobs:
           $portable = Join-Path $unpacked 'CodexDetective'
           $files = @(Get-ChildItem -LiteralPath $portable -File -Recurse)
           $version = $env:TAG.Substring(1)
+          $executables = @($installer) + @($files | Where-Object Extension -in '.exe', '.dll' | ForEach-Object FullName)
+          foreach ($path in $executables) {
+            $signature = Get-AuthenticodeSignature -LiteralPath $path
+            Write-Host "$path Authenticode $($signature.Status) $($signature.SignerCertificate.Subject)"
+            if ($signature.Status -eq 'NotSigned') { Write-Warning "Unsigned executable: $path" }
+            elseif ($signature.Status -ne 'Valid') { throw "Invalid signature: $path" }
+          }
           if ((Get-Item -LiteralPath $installer).VersionInfo.FileVersionRaw.ToString() -ne "$version.0") {
             throw 'Installer version differs from the tag'
           }
@@ -105,6 +121,7 @@ jobs:
             Invoke-CheckedProcess $exe '--check-package'
             Write-Host "Verified $($files.Count) files and package self-check for $version"
           }
+          Invoke-CheckedProcess (Join-Path $portable 'CodexDetective.exe') '--check-package'
           $setup = (Resolve-Path -LiteralPath $installer).Path
           $silent = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NOICONS')
           Invoke-CheckedProcess $setup ($silent + ('/DIR="' + $dir + '"'))
@@ -129,3 +146,112 @@ jobs:
             if ((Get-Content -LiteralPath $marker) -ne '{"sample":true}') { throw 'Data changed during uninstall' }
           }
           Write-Host 'PASS: install, in-place reinstall, uninstall and preservation of user files'
+
+  macos:
+    needs: windows
+    runs-on: macos-15
+    timeout-minutes: 12
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ inputs.tag }}
+      EXPECTED: ${{ inputs.dmg_sha256 }}
+    steps:
+      - name: Download the verified Apple silicon image
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          image="CodexDetective-${TAG#v}-macOS-arm64.dmg"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "$image"
+      - name: Check the mounted image and run the installed app
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          version=${TAG#v}
+          image="CodexDetective-$version-macOS-arm64.dmg"
+          printf '%s  %s\n' "$EXPECTED" "$image" | shasum -a 256 -c -
+          hdiutil verify "$image"
+          mount=$(mktemp -d "$RUNNER_TEMP/disk.XXXXXX")
+          hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$mount" "$image"
+          trap 'hdiutil detach "$mount"' EXIT
+          test "$(readlink "$mount/Applications")" = /Applications
+          app="$RUNNER_TEMP/Codex 侦探姬.app"
+          test ! -L "$mount/Codex 侦探姬.app"
+          ditto "$mount/Codex 侦探姬.app" "$app"
+          plist="$app/Contents/Info.plist"
+          test "$(plutil -extract CFBundleIdentifier raw "$plist")" = io.codexdetective.desktop
+          for key in CFBundleShortVersionString CFBundleVersion; do
+            test "$(plutil -extract "$key" raw "$plist")" = "$version"
+          done
+          exe="$app/Contents/MacOS/CodexDetective"
+          for bin in "$exe" "$app/Contents/Helpers/CodexSpeedCapture"; do
+            test ! -L "$bin"
+            test "$(lipo -archs "$bin")" = arm64
+          done
+          codesign --verify --deep --strict "$app"
+          codesign -dv --verbose=2 "$app"
+          export HOME="$RUNNER_TEMP/detective-home" CODEX_HOME="$RUNNER_TEMP/detective-home/.codex"
+          mkdir -p "$CODEX_HOME"
+          test "$("$exe" --version)" = "CodexDetective $version"
+          "$exe" --check-package
+          "$exe" --check
+
+  linux:
+    needs: windows
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ inputs.tag }}
+      EXPECTED: ${{ inputs.deb_sha256 }}
+    steps:
+      - name: Download the verified Linux package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          deb="CodexDetective-${TAG#v}-Linux-amd64.deb"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "$deb"
+      - name: Install, start, reinstall and remove the downloaded DEB
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=${TAG#v}
+          deb="CodexDetective-$version-Linux-amd64.deb"
+          printf '%s  %s\n' "$EXPECTED" "$deb" | sha256sum -c -
+          test "$(dpkg-deb -f "$deb" Package)" = codex-detective
+          test "$(dpkg-deb -f "$deb" Architecture)" = amd64
+          test "$(dpkg-deb -f "$deb" Version)" = "$version"
+          depends=$(dpkg-deb -f "$deb" Depends)
+          for dep in libgtk-3-0 libwebkit2gtk-4.1-0 libnotify-bin pkexec; do
+            grep -Fq "$dep" <<< "$depends"
+          done
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb xauth dbus-x11 desktop-file-utils fonts-wqy-microhei fonts-noto-color-emoji "./$deb"
+          export HOME="$RUNNER_TEMP/detective-home"
+          export CODEX_HOME="$HOME/.codex" XDG_DATA_HOME="$HOME/.local/share" XDG_CONFIG_HOME="$HOME/.config"
+          mkdir -p "$CODEX_HOME" "$XDG_DATA_HOME" "$XDG_CONFIG_HOME"
+          entry=/usr/share/applications/codex-detective.desktop
+          check_install() {
+            desktop-file-validate "$entry"
+            grep -Fxq Exec=codex-detective "$entry"
+            test "$(readlink -f /usr/bin/codex-detective)" = /usr/lib/codex-detective/codex-detective
+            test "$(codex-detective --version)" = "CodexDetective $version"
+            codex-detective --check-package
+            dbus-run-session -- xvfb-run -a -s '-screen 0 1440x1000x24' codex-detective --check
+          }
+          check_install
+          marker="$XDG_DATA_HOME/codex-detective/test-profile/monitor-settings.json"
+          mkdir -p "$(dirname "$marker")"
+          printf '%s\n' '{"sample":true}' > "$marker"
+          sha256sum "$marker" > "$RUNNER_TEMP/marker.sha256"
+          sudo apt-get install -y --reinstall --no-install-recommends "./$deb"
+          check_install
+          sha256sum -c "$RUNNER_TEMP/marker.sha256"
+          sudo apt-get remove -y codex-detective
+          test ! -e "$entry"
+          test ! -e /usr/bin/codex-detective
+          test ! -L /usr/bin/codex-detective
+          test ! -e /usr/lib/codex-detective/codex-detective
+          sha256sum -c "$RUNNER_TEMP/marker.sha256"

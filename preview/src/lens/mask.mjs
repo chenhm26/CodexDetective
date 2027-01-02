@@ -68,5 +68,16 @@ export function lensOutlines(art){
   ctx.setTransform(side/box.width,0,0,side/box.height,0,0)
   includeMascot(ctx,art,box)
   ctx.drawImage(frame,rect.left-box.left,rect.top-box.top,rect.width,rect.height)
-  return toolOutlines(ctx,box,art.querySelectorAll('.lens-tools button'))
+  const buttons=art.querySelectorAll('.lens-tools button')
+  return toolOutlines(ctx,box,buttons,()=>{
+    // Connect each circle to the lens, including the lower-left palette.
+    for(const button of buttons){
+      const r=button.getBoundingClientRect()
+      ctx.beginPath()
+      ctx.moveTo(box.width/2,box.height/2)
+      ctx.lineTo(r.left-box.left+r.width/2,r.top-box.top+r.height/2)
+      ctx.lineWidth=r.width
+      ctx.stroke()
+    }
+  })
 }

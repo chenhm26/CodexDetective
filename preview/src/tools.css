@@ -1,23 +1,9 @@
-header .capture-entry, .guide-link, .toolbox button, .tool-head, .tool-actions,
+.guide-link, .toolbox button, .tool-head, .tool-actions,
 .guide-state, .raw-bar, .raw-pager, .raw-bar label {
   display:flex;
   align-items:center;
   gap:7px;
 }
-header .capture-entry {
-  width:auto;
-  height:32px;
-  font-size:14px;
-  color:var(--accent);
-  padding:0 11px;
-  border:1px solid var(--tint);
-  background:var(--tint);
-  border-radius:6px;
-  white-space:nowrap;
-}
-header .capture-entry svg { width:16px; height:16px; }
-header .capture-entry:hover { background:var(--tint); }
-header .capture-entry.connected { background:transparent; border-color:var(--tint); }
 .guide-link { color:var(--accent); font-size:clamp(12px,1vw,15px); gap:5px; padding:6px 0 6px 5px; }
 .guide-link:hover, footer button.source:hover { text-decoration:underline; text-underline-offset:4px; }
 .toolbox {
@@ -170,10 +156,6 @@ body:has(.toolbox[open]) { overflow:hidden; }
 .raw-fields dt { color:var(--muted); flex:none; }
 .raw-fields dd { margin:0; overflow-wrap:anywhere; user-select:all; }
 .toolbox .raw-note { font-size:13px; }
-@media (max-width:980px) {
-  header .capture-entry { font-size:13px; padding:0 7px; }
-  header .connection { margin-right:auto; }
-}
 @media (max-width:810px) {
   .raw-records .raw-row { grid-template-columns:1.4fr 1fr 1fr .8fr; font-size:13px; }
   .raw-row span:is(:nth-child(2),:nth-child(6)) { display:none; }
@@ -192,9 +174,6 @@ body:has(.toolbox[open]) { overflow:hidden; }
   .tool-head .tool-close { height:36px; width:36px; flex:none; }
   .tool-head { min-height:54px; margin-bottom:13px; }
   .tool-head h2 { font-size:17px; }
-  header .capture-entry { min-height:28px; height:30px; font-size:12px; margin-left:5px; padding:0 7px; }
-  header .capture-entry svg { display:none; }
-  header:has(.capture-entry) .connection { padding-right:0; white-space:nowrap; }
   .tool-actions { gap:7px; }
   .toolbox :is(.primary,.secondary) { font-size:13px; padding:8px 10px; }
   .raw-bar strong { flex-basis:100%; }
@@ -208,7 +187,6 @@ body:has(.toolbox[open]) { overflow:hidden; }
   .raw-row span { white-space:normal; overflow-wrap:anywhere; }
 }
 @media (max-width:440px) {
-  header:has(.capture-entry) .connection { font-size:0; gap:0; }
   header:has(.capture-entry) .connection.error::before { box-shadow:0 0 6px var(--warning); }
   .raw-bar label { width:100%; }
 }

@@ -1,4 +1,4 @@
-import { useId, useState } from 'react'
+import { useId, useLayoutEffect, useRef, useState } from 'react'
 import { Button, Segmented, Toggle, f7 } from 'framework7-react'
 
 export function Segments({label,options,value,onChange,className=''}) {
@@ -31,7 +31,8 @@ export function SwitchRow({label,description,icon:Icon,checked,onChange}) {
   </div>
 }
 
-const nativeAppearance=['macos','linux'].includes(document.getElementById('root').dataset.platform)
+const {runtime,platform}=document.getElementById('root').dataset
+const nativeAppearance=runtime==='rust'||['macos','linux'].includes(platform)
 const appearanceKey='detective.appearance'
 function loadAppearance() {
   try {
@@ -46,11 +47,24 @@ function loadAppearance() {
 export const initialAppearance=loadAppearance()
 export const darkMode=value=>value==='auto'?'auto':value==='dark'
 
+export function useAppearance({prefs,updatePrefs}) {
+  const [local,setLocal]=useState(initialAppearance)
+  const value=nativeAppearance?(prefs.appearance??'auto'):local
+  // Framework7 applies initialAppearance on startup. Keep the theme and the
+  // selected button in sync even if a failed save arrives after the panel closes.
+  const applied=useRef(initialAppearance)
+  useLayoutEffect(()=>{
+    if(applied.current===value) return
+    f7.setDarkMode(darkMode(value))
+    applied.current=value
+  },[value])
+  return [value,nativeAppearance?appearance=>updatePrefs({appearance}):setLocal]
+}
+
 export function Appearance({value,setValue}) {
   const [temporary,setTemporary]=useState(false)
   function change(next) {
     if(next===value) return
-    f7.setDarkMode(darkMode(next))
     setValue(next)
     if(nativeAppearance) return
     try {

@@ -14,6 +14,7 @@ async page=>{
     bridge.postMessage=m=>{
       window.actions.push(m)
       if(m.action==='compact')window.reply({id:m.id,result:m.enabled})
+      if(m.action==='window.outline'&&m.mask&&!window.holdOutline)window.reply({miniOutline:m.id})
     }
     window.chrome??={}
     window.chrome.webview=bridge
@@ -80,11 +81,39 @@ async page=>{
   const missed=await missedTargets()
   if(missed.length)throw Error('缩放手柄在镜框外 '+missed)
   await lens.screenshot({path:'lens-rest.png'})
+  // Simulate a busy Windows host. The previous (idle) region still clips all three circles.
+  await page.evaluate(()=>{window.holdOutline=true})
   await lens.hover()
+  await page.waitForFunction(()=>window.actions.filter(m=>m.action==='window.outline').length>=2)
+  const tools=lens.locator('.lens-tools button')
+  await page.evaluate(()=>window.reply({miniOutline:window.actions.find(m=>m.action==='window.outline').id}))
+  if(!await tools.evaluateAll(nodes=>nodes.length===3&&nodes.every(b=>
+    getComputedStyle(b).opacity==='0'&&getComputedStyle(b).pointerEvents==='none')))
+    throw Error('窗口还在使用镜框轮廓，按钮已提前显示')
+  await page.evaluate(()=>{
+    window.holdOutline=false
+    window.reply({miniOutline:window.actions.filter(m=>m.action==='window.outline').at(-1).id})
+  })
   await page.locator('main[data-mini-tools=shown]').waitFor()
   const hoverMasks=await outlines()
   if(hoverMasks.length!==2||hoverMasks[0]===hoverMasks[1]||hoverMasks[1].length!==1280)
     throw Error('放大镜没有为浮现的按钮展开轮廓')
+  const clippedTools=await lens.evaluate(el=>{
+    const box=el.getBoundingClientRect()
+    const rows=atob(window.actions.filter(m=>m.action==='window.outline').at(-1).mask)
+    return [...el.querySelectorAll('.lens-tools button')].filter(button=>{
+      const r=button.getBoundingClientRect()
+      for(let i=0;i<32;i++){
+        const angle=2*Math.PI*i/32
+        const x=r.x+r.width*(.5+.46*Math.cos(angle)),y=r.y+r.height*(.5+.46*Math.sin(angle))
+        if(!button.contains(document.elementFromPoint(x,y)))return true
+        const col=(x-box.x)*240/box.width,row=4*Math.floor((y-box.y)*240/box.height)
+        if(![row,row+2].some(k=>rows.charCodeAt(k)<=col&&col<rows.charCodeAt(k+1)))return true
+      }
+      return false
+    }).map(b=>b.getAttribute('aria-label'))
+  })
+  if(clippedTools.length)throw Error('按钮外沿被窗口裁切或遮挡 '+clippedTools)
   for(const [i,v] of [0,20,97.4,180,320].entries()){
     rate=v
     if(v>100)speed=v*10
@@ -149,6 +178,21 @@ async page=>{
   if(await record.count())throw Error('切换任务时误报')
   rate=367; speed=3670
   await lens.getByText('本次新高').waitFor()
+  await lens.hover()
+  // A delayed frame must not let the native region shrink before the fade finishes.
+  await page.emulateMedia({reducedMotion:'no-preference'})
+  const slow=await page.addStyleTag({content:'[data-mini-tools=idle] .lens-tools button { transition-delay:500ms!important }'})
+  const expanded=(await outlines()).at(-1)
+  await page.mouse.move(-10,-10)
+  await page.locator('main[data-mini-tools=idle]').waitFor()
+  await page.waitForTimeout(250)
+  if(!await tools.evaluateAll(nodes=>nodes.every(b=>Number(getComputedStyle(b).opacity)>0))||
+    (await outlines()).at(-1)!==expanded)throw Error('放大镜按钮尚未淡出就被裁切')
+  await page.waitForFunction(mask=>window.actions.filter(m=>m.action==='window.outline').at(-1).mask!==mask,expanded)
+  if(!await tools.evaluateAll(nodes=>nodes.every(b=>getComputedStyle(b).opacity==='0')))
+    throw Error('按钮仍可见时提前缩回了镜框轮廓')
+  await slow.evaluate(el=>el.remove())
+  await page.emulateMedia({reducedMotion:'reduce'})
   await lens.hover()
   if(await button('换任务').evaluate(el=>getComputedStyle(el).backgroundColor!=='rgba(0, 0, 0, 0)'))
     throw Error('鼠标移到读数上时出现遮挡数字的浅色方块')

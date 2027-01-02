@@ -87,6 +87,22 @@ main.mini .cloud-window .cloud-reading { font-family:"Segoe UI",system-ui,sans-s
 .cloud-notice button span { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
 .cloud-window .cloud-notice button:last-child { width:6cqw; flex:none; }
 .cloud-window .cloud-update { left:35.5%; top:59.4%; width:7.4%; height:8.6cqw; color:#0d62b8; }
+.cloud-facts {
+  position:absolute; left:46%; top:65.4%; width:40%; transform:translateY(-50%);
+  display:flex; justify-content:center; align-items:center; font-size:4cqw; line-height:1.2;
+  font-weight:600; white-space:nowrap; color:#545573;
+}
+.cloud-facts:has([data-long],[data-wide],.cloud-notice) { font-size:3.45cqw; }
+.mini .cloud-facts button.mini-active,.cloud-window .cloud-facts .cloud-quota,.cloud-window .cloud-facts .cloud-notice {
+  position:static; transform:none; font-size:inherit; width:auto; max-width:none;
+}
+.mini .cloud-facts button.mini-active { gap:.24em; padding-block:1cqw; }
+.cloud-facts .cloud-quota { border-left:1px solid #7d819580; margin-left:.56em; padding-left:.56em; }
+.cloud-window .cloud-facts .cloud-notice { margin-left:.45em; min-width:0; }
+.cloud-window .cloud-content:has(.cloud-facts) :is(.cloud-pin,.cloud-bell,.cloud-update) { top:65%; width:8%; height:8cqw; }
+.cloud-window .cloud-content:has(.cloud-facts) .cloud-bell { left:29%; }
+.cloud-window .cloud-content:has(.cloud-facts) .cloud-pin { left:37%; }
+.cloud-window .cloud-content:has(.cloud-facts) .cloud-update { left:21%; }
 .cloud-window .cloud-record svg { width:3.5cqw; height:3.5cqw; }
 .cloud-window p[role=alert] {
   position:absolute; top:30%; left:10%; width:80%; padding:10px; color:var(--ink); background:var(--surface);

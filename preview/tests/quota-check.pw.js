@@ -12,7 +12,7 @@ async page=>{
   })
   const now=Math.floor(Date.now()/1000)
   const start=now-4
-  const check={state:'ok',checked:now-120}
+  const check={state:'waiting',checked:null,automatic:false}
   const meter={plan:'pro',at:now-10,minutes:10080,used:94}
   const week={...meter,reset:now+350000}
   const feed={state:'ok',checked:now,events:[{kind:'notice',at:now-3600}],
@@ -20,7 +20,7 @@ async page=>{
   const totals={count:24,inputs:102400,accounted:24,cached:70000,priced:24,tokens:1200,writes:0,usd:1,credits:10}
   const current={...totals,start:'2026-12-01',end:'2027-01-01',first:'2026-12-28',last:'2026-12-30',active:true}
   const weekly={...totals,start:week.reset-604800,end:week.reset,reset:week.reset}
-  const report={plan:'pro',windows:[week],balance:100,at:meter.at}
+  let report={windows:null}
   await page.route('**/sessions/*',route=>route.fulfill({json:{rows:[],time:now,meter,meters:[meter],quotaCheck:check,resets:feed}}))
   await page.route('**/history?*',route=>{
     const view=new URL(route.request().url()).searchParams.get('view')
@@ -37,6 +37,25 @@ async page=>{
   }
   await page.setViewportSize({width:1364,height:872})
   await page.emulateMedia({colorScheme:'dark',reducedMotion:'reduce'})
+  await page.reload()
+  await page.locator('.reset-alert').waitFor()
+  await button('订阅额度').click()
+  const waiting=()=>page.locator('.quota-view .notice').filter({hasText:'尚未收到套餐回报'}).waitFor({timeout:5000})
+  await waiting()
+  await page.locator('.current-month .token-total').waitFor()
+  await button('周额度周期').click()
+  await page.locator('.weekly-usage').waitFor()
+  await waiting()
+  await button('模型换算').click()
+  await page.locator('.usage-profile').waitFor()
+  await waiting()
+  if(await count()!==0)throw Error('空目录不应自动启动命令行')
+  await button('刷新额度').click()
+  await page.waitForFunction(()=>window.refreshes.length===1)
+  await button('返回实时会话').click()
+  await page.locator('.instrument').waitFor()
+  report={plan:'pro',windows:[week],balance:100,at:meter.at}
+  Object.assign(check,{state:'ok',checked:now-120,automatic:true})
   await page.reload()
   await page.locator('.reset-alert').waitFor()
   if(await count()!==0)throw Error('主页不应通过界面反复查询')

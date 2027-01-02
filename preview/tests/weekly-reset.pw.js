@@ -8,6 +8,7 @@ async page=>{
     window.reply=data=>bridge.dispatchEvent(new MessageEvent('message',{data}))
     bridge.postMessage=msg=>{
       if(msg.action==='compact') window.reply({id:msg.id,result:msg.enabled})
+      if(msg.action==='window.outline'&&msg.mask) window.reply({miniOutline:msg.id})
     }
     window.chrome??={}
     window.chrome.webview=bridge
@@ -41,6 +42,10 @@ async page=>{
   assert(await sun.locator('img').evaluateAll(images=>images.length>=2&&images.every(i=>i.naturalWidth>0)),'太阳或云未载入')
   assert(await sun.evaluate(el=>el.getAnimations({subtree:true}).some(a=>a.animationName==='week-rise')),'未播放日出')
   const stamp=await sun.getAttribute('data-week')
+  await page.setViewportSize({width:320,height:710})
+  const cue=await sun.boundingBox()
+  const actions=await page.locator('.header-actions').boundingBox()
+  assert(cue.y>=actions.y+actions.height||cue.y+cue.height<=actions.y,'重置提示盖住了第二行按钮')
   await focus.click()
   await page.setViewportSize({width:352,height:181})
   await page.locator('.mini-dial .week-sun').waitFor()

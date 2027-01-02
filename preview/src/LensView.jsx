@@ -1,8 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Gauge } from 'framework7-react'
-import { ArrowLeft, Bell, BellOff, ChevronDown, Circle, CircleAlert, CircleArrowDown, Crown,
+import { ArrowLeft, Bell, BellOff, Circle, CircleAlert, CircleArrowDown, Crown,
   Sparkle, Star, Trophy, X } from 'lucide-react'
 import { dragonImage, TaskName } from './Instrument.jsx'
+import { ActivityCount } from './MiniActivity.jsx'
 import { SpeedDigits, useReducedMotion } from './MotionUI.jsx'
 import { useAlertBanner } from './Alerts.jsx'
 import { WeekSun } from './WeekSun.jsx'
@@ -11,7 +12,6 @@ import { formatSpeed } from './sessions.mjs'
 import { windowName } from './quota.mjs'
 import { actorFrame, createRecordWatcher, faceOffsets, gestureFrames, lensCue, lensMotion } from './lens.mjs'
 import { lensOutlines } from './lens/mask.mjs'
-import { useMiniOutline } from './MiniStyles.jsx'
 import './lens.css'
 
 export function useLensRecord(active,scope,rate,peaks){
@@ -115,10 +115,9 @@ function LensMeter({remaining,tier,record,seconds,paused,acting}){
   </div>
 }
 
-function LensArtwork({remaining,rate,record,paused,motion,bridge,weekReset,includeTools}){
+function LensArtwork({remaining,rate,record,paused,motion,weekReset,onOutlines}){
   const root=useRef(null)
   const [ready,setReady]=useState(false)
-  const [outlines,setOutlines]=useState(null)
   // Keep both poses mounted. A cold start or a landing must not expose a
   // half-painted lens while the WebView is decoding the other sheet.
   useLayoutEffect(()=>{
@@ -127,13 +126,15 @@ function LensArtwork({remaining,rate,record,paused,motion,bridge,weekReset,inclu
     const images=[...art.querySelectorAll('img')]
     Promise.all(images.map(image=>image.decode()))
       .then(()=>{
-        if(active&&bridge) setOutlines(lensOutlines(art))
+        if(active&&onOutlines) onOutlines(lensOutlines(art))
       })
       .catch(error=>{if(active) console.error('放大镜图层或轮廓加载失败',error)})
       .finally(()=>{if(active) setReady(true)})
-    return ()=>{active=false}
-  },[bridge])
-  useMiniOutline(bridge,includeTools,outlines)
+    return ()=>{
+      active=false
+      onOutlines?.(null)
+    }
+  },[onOutlines])
   const {tier,name,seconds}=motion
   const still=useReducedMotion()||paused
   const pose=useGesture(!ready||rate==null?null:tier,ready?record:null,still,ready?weekReset:null)
@@ -151,7 +152,7 @@ function LensArtwork({remaining,rate,record,paused,motion,bridge,weekReset,inclu
 }
 
 export function LensView({table,center,controls,restore,busy,rate,paused,caption,source,detail,
-  record,combined,switcher,bell,showTasks,open,updateVersion,pin,styleButton,includeTools,frame}){
+  record,combined,switcher,bell,showTasks,open,updateVersion,pin,styleButton,onOutlines}){
   const {prefs,count,muted,error,weekReset}=center
   const {items,dismiss,bindings}=useAlertBanner(center,bell)
   const notice=miniNotice(items,table.failed)
@@ -164,17 +165,16 @@ export function LensView({table,center,controls,restore,busy,rate,paused,caption
   const quota=remaining==null?null:(fresh?windowName(meter.minutes)+'余':'上次')+' '+remaining+'%'
   const value=formatSpeed(rate)
   const Signal=error?CircleAlert:muted?BellOff:Bell
-  const status=table.failed?'等待重连':rate==null?detail:quota||detail
+  const status=table.failed?'等待重连':quota||detail
   const hint=[source,detail,name,'近 60 秒 '+value+' tok/s',quota].filter(Boolean).join(' · ')
-  return <div className="lens" title={hint}>
+  return <div className="lens">
     <div className="lens-art" data-tier={tier} data-record={!!record||undefined} data-low={low||undefined}
       data-stale={table.failed||undefined} data-week={weekReset?notice?'notice':'sun':undefined}>
-      <LensArtwork remaining={fresh?remaining:null} bridge={frame}
-        {...{rate,record,paused,motion,weekReset,includeTools}}/>
+      <LensArtwork remaining={fresh?remaining:null} {...{rate,record,paused,motion,weekReset,onOutlines}}/>
       <button type="button" ref={switcher} className="lens-readout" aria-label="换任务"
-        aria-description={hint} title={hint+' · 换任务'} onClick={showTasks}>
-        <span className="lens-caption" data-visible={!combined||table.filtered||undefined}>
-          <TaskName name={caption}/><ChevronDown/>
+        aria-description={hint} onClick={showTasks}>
+        <span className="lens-caption" data-visible={!combined||undefined}>
+          {!combined&&<TaskName name={caption}/>}
         </span>
         <span className="lens-value" style={{'--digits':Math.max(4,value.length)}}>
           {rate==null?'—':<SpeedDigits rate={rate} paused={paused}/>}
@@ -187,12 +187,13 @@ export function LensView({table,center,controls,restore,busy,rate,paused,caption
         <Trophy/>{record.label}{rate!==record.rate&&' '+formatSpeed(record.rate)}
       </div>}
       <div className="lens-info" {...bindings}>
+        <ActivityCount/>
         {notice?<div className="lens-notice" role="status">
           <button onClick={open} title={notice.title+' · '+notice.detail} aria-label={notice.title}>
             <span>{notice.kind==='account'?'账户风险':notice.title}</span>
           </button>
           <button aria-label="收起悬浮窗提示" onClick={dismiss}><X/></button>
-        </div>:<span title={status}>{status}</span>}
+        </div>:<span className="lens-quota" data-long={status.length>7||undefined} title={status}>{status}</span>}
       </div>
       <button type="button" ref={bell} className="lens-bell" onClick={open}
         aria-label={error?'查看错误':count?'查看 '+count+' 条提醒':'查看提醒与设置'}

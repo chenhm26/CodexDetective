@@ -64,20 +64,22 @@ const options={
 function EditDialog({topic,status,choice,close,confirm,risk}){
   const hook=topic==='browser'||topic==='compact'
   const {undo,name,label}=choice
+  const migrating=status.state==='legacy'&&!undo
   return <Dialog title={label+'？'} variant="config-confirm change-confirm" close={close}>
-    <p>将{status.delete?'删除仅含此项的':status.create?'创建':'更新'} Codex 全局目录中的 <strong>{status.file}</strong>。</p>
+    <p>将{status.delete&&undo?'删除仅含此项的':status.create?'创建':'更新'} Codex 全局目录中的 <strong>{status.file}</strong>。</p>
     {topic==='mcp'?<p>{undo?'重新启用':'停用'} <strong>{name}</strong>，其他配置保持不变。重新打开 Codex 后核对工具状态。</p>:
       <p>{undo?'移除侦探姬添加的这一项，保留其他内容。':options[topic].note}</p>}
     {topic==='mcp'&&!undo&&<p>{risk&&'尚不能确认此服务引起了提醒。'}停用不会强制结束已运行的进程。</p>}
     {hook&&<>
+      {migrating&&<><p>将替换旧版命令</p><code>{status.previousCommand}</code></>}
       <p>在 {topic==='browser'?'PreToolUse 执行前':'PostCompact 自动压缩后'}{undo?'移除':'调用'}以下命令</p>
-      <code>{status.command}</code>
+      <code>{undo&&status.previousCommand?status.previousCommand:status.command}</code>
       {!undo&&<p>需在 Codex 的「设置 → Hooks」中审阅并信任。钩子超时、执行失败或工具不支持时，操作仍可能继续。</p>}
     </>}
     {status.rule&&<ul>{status.rule.split('\n').filter(l=>l.startsWith('- ')).map(l=><li key={l}>{l.slice(2)}</li>)}</ul>}
     <div className="tool-actions">
       <button className="secondary" onClick={close}>取消</button>
-      <button className="primary" onClick={confirm}>{undo?'确认撤销':topic==='mcp'?'确认停用':'确认添加'}</button>
+      <button className="primary" onClick={confirm}>{undo?'确认撤销':migrating?'确认更新':topic==='mcp'?'确认停用':'确认添加'}</button>
     </div>
   </Dialog>
 }
@@ -117,6 +119,13 @@ export function ProtectionOptions({topic,center}){
     {error&&<p role="alert" className="warning">{error}</p>}
     {message&&<p role="status">{message}</p>}
     {installed&&hook&&<p>已配置，请在 Codex 的「设置 → Hooks」核对信任状态。</p>}
+    {hook&&status?.state==='legacy'&&<>
+      <p>旧版命令用到了已移除的 Python 文件。要继续自动停止，请更新命令，再到 Codex 的「设置 → Hooks」中审阅并信任。</p>
+      <Button type="button" disabled={busy||!!error} outline className="migrate-hook"
+        onClick={()=>setChoice({undo:false,label:'更新保护命令'})}>更新保护命令</Button>
+      <button type="button" className="inline-operation" disabled={busy||!!error}
+        onClick={()=>setChoice({undo:true,label:'移除旧命令'})}>移除旧命令</button>
+    </>}
     {status?.state==='existing'&&<p>已有相似规则，保留原文。</p>}
     {status?.items?.length===0&&<p>未找到可单独调整的服务。可在 Codex 中输入 /mcp 核对。</p>}
     {status?.items?.map(item=><div className="service-row" key={item.selection}>
@@ -199,7 +208,7 @@ export function DiagnosticDetails({id,center,jump}){
     {error&&<p role="alert" className="warning">{error}</p>}
     {options[id]&&<ProtectionOptions topic={id} center={center}/>}
     {confirm&&<Dialog title="联网检查连接？" variant="config-confirm" close={()=>setConfirm(false)}>
-      <p>访问 chatgpt.com 网页和 status.openai.com 公开状态。对方会收到网络地址，不发送会话内容或登录信息。</p>
+      <p>仅访问 chatgpt.com 网页和 status.openai.com 公开状态，无法验证中转站连接。对方会收到网络地址，不发送会话内容或登录信息。</p>
       <div className="tool-actions"><button className="secondary" onClick={()=>setConfirm(false)}>取消</button>
         <button className="primary" onClick={()=>{setConfirm(false);send('checks.probe',{confirm:true})}}>确认检查</button></div>
     </Dialog>}
